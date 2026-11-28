@@ -21,6 +21,9 @@ API REST :
   GET  /api/profile?lat1&lon1&lat2&lon2 -> profil topographique reel
   POST /api/tomography            -> tomographie du sous-sol (coupe 2D + cibles)
   GET  /api/tomography/<id>       -> tomographie enregistree
+  POST /api/orbital               -> tomographie ORBITALE (SAR L/P, thermique,
+                                     gravimag : aucun equipement au sol)
+  GET  /api/orbital/<id>          -> tomographie orbitale enregistree
 
 Sans dependance externe : http.server de la bibliotheque standard.
 """
@@ -42,6 +45,7 @@ from fusion import fuse as fuse_data
 from connectors import connectors_status
 import realdata
 import geo as geoconv
+import orbital as orbital_mod
 import tomography as tomo_mod
 import exports
 
@@ -69,6 +73,7 @@ LOCK = threading.Lock()
 SURVEYS = {}   # id -> survey dict
 SATELLITE = {}  # id -> satellite acquisition dict
 TOMOGRAPHY = {}  # id -> tomographie du sous-sol
+ORBITAL = {}  # id -> tomographie orbitale
 
 
 def _sanitize_params(body):
@@ -311,7 +316,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.3"
+    server_version = "GeoDetect/1.4"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -350,6 +355,9 @@ class Handler(BaseHTTPRequestHandler):
                 "soil_types": {k: v["label"] for k, v in SOIL_TYPES.items()},
                 "tomo_soils": {k: v["label"] for k, v in tomo_mod.TOMO_SOILS.items()},
                 "target_types": {k: v["label"] for k, v in tomo_mod.TARGET_TYPES.items()},
+                "orbital_terrains": {k: v["label"]
+                                     for k, v in orbital_mod.ORBITAL_TERRAINS.items()},
+                "sar_bands": {k: v["label"] for k, v in orbital_mod.SAR_BANDS.items()},
                 "defaults": DEFAULT_PARAMS,
             })
         elif path == "/api/surveys":
@@ -410,6 +418,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "tomographie inconnue"})
                 return
             self._send(200, tomo_mod.tomo_payload(tomo, include_data=False))
+        elif path.startswith("/api/orbital/"):
+            sid = path.strip("/").split("/")[2]
+            with LOCK:
+                orb = ORBITAL.get(sid)
+            if not orb:
+                self._send(404, {"error": "tomographie orbitale inconnue"})
+                return
+            self._send(200, orbital_mod.orbital_payload(orb, include_data=False))
         elif path.startswith("/api/satellite/"):
             parts = path.strip("/").split("/")
             sid = parts[2] if len(parts) > 2 else ""
@@ -427,20 +443,22 @@ class Handler(BaseHTTPRequestHandler):
                         if query.get("survey_id") else None
                     tomo = TOMOGRAPHY.get(query.get("tomo_id", "")) \
                         if query.get("tomo_id") else None
+                    orb = ORBITAL.get(query.get("orb_id", "")) \
+                        if query.get("orb_id") else None
                     fusion = sat.get("fusion")
                 try:
                     if fmt == "kml":
-                        body = exports.build_kml(sat, survey, fusion, tomo,
+                        body = exports.build_kml(sat, survey, fusion, tomo, orbital=orb,
                                                  title=f"GeoDetect {sid}")
                         ctype = "application/vnd.google-earth.kml+xml"
                         fname = f"geodetect_{sid}.kml"
                     elif fmt == "gpx":
-                        body = exports.build_gpx(sat, survey, fusion, tomo,
+                        body = exports.build_gpx(sat, survey, fusion, tomo, orbital=orb,
                                                  title=f"GeoDetect {sid}")
                         ctype = "application/gpx+xml"
                         fname = f"geodetect_{sid}.gpx"
                     else:
-                        body = exports.build_csv(sat, survey, fusion, tomo)
+                        body = exports.build_csv(sat, survey, fusion, tomo, orbital=orb)
                         ctype = "text/csv; charset=utf-8"
                         fname = f"geodetect_{sid}.csv"
                 except Exception as exc:
@@ -463,8 +481,11 @@ class Handler(BaseHTTPRequestHandler):
                         if query.get("survey_id") else None
                     tomo = TOMOGRAPHY.get(query.get("tomo_id", "")) \
                         if query.get("tomo_id") else None
+                    orb = ORBITAL.get(query.get("orb_id", "")) \
+                        if query.get("orb_id") else None
                     fusion = sat.get("fusion")
-                html = exports.build_report_html(sat, survey, fusion, tomo)
+                html = exports.build_report_html(sat, survey, fusion, tomo,
+                                                 orbital=orb)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 payload = html.encode("utf-8")
@@ -597,6 +618,40 @@ class Handler(BaseHTTPRequestHandler):
                     oldest = min(TOMOGRAPHY, key=lambda s: TOMOGRAPHY[s]["created"])
                     del TOMOGRAPHY[oldest]
             self._send(200, tomo_mod.tomo_payload(tomo, include_data=True))
+        elif path == "/api/orbital":
+            body = self._read_body()
+            if not isinstance(body, dict):
+                body = {}
+            try:
+                lat = float(body.get("lat", 0.0))
+                lon = float(body.get("lon", 0.0))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "lat/lon invalides"})
+                return
+            length = body.get("length_m", 40.0)
+            depth = body.get("max_depth_m", 10.0)
+            terrain = body.get("terrain", "sable_sec")
+            band = body.get("band", "L")
+            seed = body.get("seed")
+            axis = body.get("axis")
+            t0 = time.time()
+            try:
+                orb = orbital_mod.build_orbital_tomography(
+                    lat, lon, length_m=float(length), max_depth_m=float(depth),
+                    terrain=terrain, band=band, seed=seed, axis=axis)
+            except Exception as exc:
+                self._send(500, {"error": f"tomographie orbitale impossible : {exc}"})
+                return
+            orb["orbital_seconds"] = round(time.time() - t0, 3)
+            oid = uuid.uuid4().hex[:12]
+            orb["id"] = oid
+            orb["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with LOCK:
+                ORBITAL[oid] = orb
+                if len(ORBITAL) > 30:
+                    oldest = min(ORBITAL, key=lambda s: ORBITAL[s]["created"])
+                    del ORBITAL[oldest]
+            self._send(200, orbital_mod.orbital_payload(orb, include_data=True))
         elif len(parts) == 4 and parts[0] == "api" and parts[1] == "survey" \
                 and parts[3] == "detect":
             sid = parts[2]

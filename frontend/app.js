@@ -49,14 +49,23 @@ async function init() {
     if (key === cfg.defaults.soil) opt.selected = true;
     soilSel.appendChild(opt);
   }
-  const tomoSoilSel = $("tomo_soil");
-  if (cfg.tomo_soils) {
-    for (const [key, label] of Object.entries(cfg.tomo_soils)) {
+  const terrSel = $("orb_terrain");
+  if (cfg.orbital_terrains) {
+    for (const [key, label] of Object.entries(cfg.orbital_terrains)) {
       const opt = document.createElement("option");
       opt.value = key;
       opt.textContent = label;
-      if (key === "sable_humide") opt.selected = true;
-      tomoSoilSel.appendChild(opt);
+      if (key === "sable_sec") opt.selected = true;
+      terrSel.appendChild(opt);
+    }
+  }
+  const bandSel = $("orb_band");
+  if (cfg.sar_bands) {
+    for (const [key, label] of Object.entries(cfg.sar_bands)) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = label;
+      bandSel.appendChild(opt);
     }
   }
   bindRanges();
@@ -355,40 +364,44 @@ function bindTomography() {
   $("tomo_depth").addEventListener("input", (e) => {
     $("tomo_depth_val").textContent = e.target.value + " m";
   });
-  $("btn_tomo").addEventListener("click", runTomography);
+  $("btn_tomo").addEventListener("click", runOrbitalScan);
 }
 
-async function runTomography() {
+async function runOrbitalScan() {
   try {
-    setStatus("Scanner le sous-sol…", true);
+    setStatus("Scan orbital en cours…", true);
     const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+    const depth = Math.max(1, Math.min(100, parseFloat($("tomo_depth").value) || 10));
+    let band = $("orb_band").value;
+    if (band === "auto") band = depth <= 8 ? "L" : "P";
     const body = {
       lat, lon,
       length_m: parseFloat($("tomo_length").value) || 40,
-      max_depth_m: parseFloat($("tomo_depth").value) || 10,
-      soil: $("tomo_soil").value,
-      freq_mhz: parseInt($("tomo_freq").value, 10) || 0,
+      max_depth_m: depth,
+      terrain: $("orb_terrain").value,
+      band,
     };
     if (state.measure.points.length >= 2) {
       const [p1, p2] = state.measure.points;
       body.axis = [p1.lat, p1.lon, p2.lat, p2.lon];
       body.length_m = haversineM(p1.lat, p1.lon, p2.lat, p2.lon);
     }
-    const tomo = await api("/api/tomography", {
+    const orb = await api("/api/orbital", {
       method: "POST", body: JSON.stringify(body),
     });
-    state.tomo = tomo;
+    state.tomo = orb;
     $("tomo_hint").textContent =
-      `Sol ${tomo.soil_label} (epsilon_r ${tomo.soil_props.epsr}, ` +
-      `${tomo.soil_props.cond_ms_m} mS/m) — antenne ${tomo.freq_mhz} MHz ` +
-      `(pénétration GPR ${tomo.penetration.gpr_m} m, EMI ${tomo.penetration.emi_m} m, ` +
-      `gravimag ${tomo.penetration.gravmag_m} m) — axe : ${tomo.axis.source}`;
+      `Terrain ${orb.terrain_label} (atténuation SAR ` +
+      `${orb.terrain_props.atten_sar_db_m} dB/m) — ${orb.band_label} — ` +
+      `pénétration orbitale : SAR ${orb.penetration.sar_m} m, thermique ` +
+      `${orb.penetration.thermal_m} m, gravimag ${orb.penetration.gravmag_m} m ` +
+      `— axe : ${orb.axis.source}`;
     renderTomoTargets();
     refreshMapOverlays();
     drawTomography();
     showTab("tomo");
     updateExportLinks();
-    setStatus("Tomographie : " + tomo.targets.length + " cible(s) détectée(s)");
+    setStatus("Scan orbital : " + orb.targets.length + " cible(s) détectée(s) depuis l'orbite");
   } catch (err) {
     setStatus("Erreur : " + err.message);
   }
@@ -406,7 +419,7 @@ function drawTomography() {
   const canvas = $("tomo_canvas");
   const tomo = state.tomo;
   if (!tomo || !tomo.section) {
-    drawEmpty(canvas, "Cliquez sur « Scanner le sous-sol » pour la coupe tomographique");
+    drawEmpty(canvas, "Cliquez sur « Scan orbital » pour la coupe tomographique orbitale");
     return;
   }
   const grid = tomo.section.composite;
@@ -455,8 +468,8 @@ function drawTomography() {
     ctx.fillText(Math.round((k / 4) * tomo.max_depth_m * 10) / 10 + " m", 6, y + 4);
   }
   ctx.fillStyle = "#d7e2f0"; ctx.font = "12px system-ui";
-  ctx.fillText("Tomographie du sous-sol — " + tomo.soil_label +
-    " — profondeur " + tomo.max_depth_m + " m", mL, H - 8);
+  ctx.fillText("Tomographie orbitale — " + tomo.terrain_label +
+    " — bande " + tomo.band + " — profondeur " + tomo.max_depth_m + " m", mL, H - 8);
 }
 
 function renderTomoTargets() {
@@ -466,8 +479,8 @@ function renderTomoTargets() {
   el.innerHTML = "<h2 style='font-size:14px;color:var(--accent);margin:8px 0'>"
     + "Cibles enfouies (" + tomo.targets.length + ")</h2>"
     + "<table><thead><tr><th>Nature probable</th><th>X sur axe</th><th>Profondeur</th>"
-    + "<th>Taille</th><th>Volume</th><th>Confiance</th><th>Conductivité</th>"
-    + "<th>Anomalie mag.</th></tr></thead><tbody>"
+    + "<th>Taille</th><th>Volume</th><th>Confiance</th><th>SAR</th>"
+    + "<th>ΔT jour-nuit</th><th>Densité</th><th>Anomalie mag.</th></tr></thead><tbody>"
     + tomo.targets.map((t) => `
       <tr>
         <td><span class="badge" style="border-color:${t.color};color:${t.color}">${t.nature_label}</span></td>
@@ -476,7 +489,9 @@ function renderTomoTargets() {
         <td>${t.size_m} m</td>
         <td>${t.volume_m3} m³</td>
         <td><span class="conf-bar"><span style="width:${t.confidence_pct}%"></span></span>${t.confidence_pct}%</td>
-        <td>${t.measured.conductivite_apparente_ms_m} mS/m</td>
+        <td>${t.measured.sar_db} dB</td>
+        <td>${t.measured.delta_t_jour_nuit_k} K</td>
+        <td>${t.measured.contraste_densite} g/cm³</td>
         <td>${t.measured.anomalie_mag_nt} nT</td>
       </tr>`).join("")
     + "</tbody></table>";
@@ -910,7 +925,8 @@ function updateExportLinks() {
   if (!sat) return;
   const q = [];
   if (state.survey) q.push("survey_id=" + state.survey.id);
-  if (state.tomo) q.push("tomo_id=" + state.tomo.id);
+  if (state.tomo && state.tomo.mode === "orbital") q.push("orb_id=" + state.tomo.id);
+  else if (state.tomo) q.push("tomo_id=" + state.tomo.id);
   const qs = q.length ? "?" + q.join("&") : "";
   const base = `/api/satellite/${sat.id}/export`;
   $("btn_kml").href = base + "?format=kml" + (qs ? "&" + qs.slice(1) : "");

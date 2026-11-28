@@ -4,6 +4,8 @@ Plateforme web complète de prospection géophysique **et de télédétection pa
 satellite** : radar géologique **GPR**, **magnétométrie** au sol, **4 couches
 satellitaires** (multispectral, thermique, magnétisme crustal, gravimétrie),
 **tomographie du sous-sol** (GPR + EMI + inversion gravimag, 0.5–100 m),
+**tomographie orbitale 100 % satellite** (SAR bande L/P, inertie thermique
+jour/nuit, gravimagnétique — 1–100 m, sans équipement au sol),
 **données réelles gratuites sans clé API**, **carte satellite interactive
 (Leaflet + Esri World Imagery)** avec convertisseur de coordonnées, profil
 topographique réel, filtres spectraux et exports terrain (KML / GPX / CSV /
@@ -104,6 +106,33 @@ rapport imprimable).
   API : `GET /api/satellite/{id}/export?format=kml|gpx|csv&survey_id&tomo_id`,
   `GET /api/satellite/{id}/report.html`.
 
+### Exploration souterraine par satellite (v1.4)
+- **Pénétration souterraine 100 % orbitale** (aucun GPR au sol) : coupe
+  tomographique verticale le long d'un axe tracé sur la carte, combinant
+  trois familles de capteurs spatiaux :
+  - **SAR basse fréquence** — bande **L** (1.27 GHz, ALOS-2 PALSAR / NISAR,
+    référence 4 m) et bande **P** (0.435 GHz, ESA BIOMASS, référence 10 m) :
+    rétrodiffusion de volume, double-bounce métal, pénétration des sols secs ;
+  - **Inertie thermique orbitale** — différentiel thermique **jour/nuit**
+    (Landsat TIRS / ECOSTRESS) : les cavités (faible inertie) s'échauffent
+    plus le jour et se refroidissent plus la nuit ;
+  - **Inversion gravimagnétique satellitaire** — contrastes de densité
+    (GRACE-FO / GOCE) et dipôles profonds (Swarm + champ crustal WMM-2025).
+- **Profondeur de pénétration réglable de 1 à 100 m** et **4 types de terrain**
+  (sable sec, sol aride, roche sédimentaire, argile) fixant le **coefficient
+  d'atténuation des ondes orbitales** (dB/m) qui pilote automatiquement la
+  profondeur utile de chaque méthode. API : `POST /api/orbital`.
+- **Classification orbitale automatique** des anomalies : métal ferreux,
+  métal non ferreux, cavité/vide, structure archéologique/rocheuse enfouie,
+  aquifère — avec profondeur, dimensions, volume et **confiance (%)** ;
+  valeurs mesurées par cible (SAR dB, ΔT jour–nuit K, contraste de densité,
+  anomalie magnétique nT) et champ magnétique local réel (WMM-2025).
+- **Intégration complète** : convertisseur de coordonnées, axe de scan orbital
+  + profil d'élévation réel, filtres spectraux et exports/rapport incluent les
+  cibles satellites (`cible_orbitale` dans le CSV, section « Tomographie
+  orbitale » dans le rapport imprimable).
+  API : `GET /api/satellite/{id}/export?...&orb_id`, `GET /api/orbital/{id}`.
+
 ### Interface
 - **Tableau de bord** : radargramme interactif, carte magnétique en plan,
   vue satellite multi-couches (composite + 4 couches + sous-couches spectrales),
@@ -172,7 +201,7 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 
 | Méthode | Route | Description |
 |---|---|---|
-| GET  | `/api/config` | types de sol + paramètres par défaut |
+| GET  | `/api/config` | types de sol, terrains orbitaux, bandes SAR + paramètres par défaut |
 | POST | `/api/survey` | crée une prospection (corps JSON = paramètres) |
 | GET  | `/api/survey/{id}` | données complètes (radargramme, grille magnétique) |
 | POST | `/api/survey/{id}/detect` | lance la détection (`{"detection_threshold": 0.9}`) |
@@ -184,12 +213,14 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | POST | `/api/satellite` | couches satellite `{lat, lon, radius_km, seed?, use_real?}` |
 | GET  | `/api/satellite/{id}` | données des 4 couches |
 | POST | `/api/satellite/{id}/fusion` | fusion `{survey_id, top_zones?}` → score global, zones, détections géolocalisées |
-| GET  | `/api/satellite/{id}/export` | export `?format=kml\|gpx\|csv&survey_id&tomo_id` (Google Earth, GPS, SIG) |
+| GET  | `/api/satellite/{id}/export` | export `?format=kml\|gpx\|csv&survey_id&tomo_id&orb_id` (Google Earth, GPS, SIG) |
 | GET  | `/api/satellite/{id}/report.html` | rapport d'analyse imprimable (PDF via impression) |
 | GET/POST | `/api/geo/convert` | conversion décimal / DMS / UTM (`{"text": "31N 621663 4064456"}`) |
 | GET  | `/api/profile` | profil d'élévation réel `?lat1&lon1&lat2&lon2&n` (Copernicus DEM) |
 | POST | `/api/tomography` | tomographie sous-sol `{lat, lon, length_m, max_depth_m, soil, freq_mhz, axis?}` |
 | GET  | `/api/tomography/{id}` | tomographie enregistrée (sans grille) |
+| POST | `/api/orbital` | tomographie ORBITALE `{lat, lon, length_m, max_depth_m (1–100), terrain, band (L/P), axis?}` |
+| GET  | `/api/orbital/{id}` | tomographie orbitale enregistrée (sans grille) |
 
 ## Tests
 
@@ -208,7 +239,10 @@ python3 -m unittest discover -s tests -v
 │   ├── fusion.py       fusion multi-capteurs + score de corrélation
 │   ├── tomography.py   tomographie sous-sol (GPR + EMI + gravimag), sols,
 │   │                   pénétration, classification des cibles
-│   ├── geo.py          conversions décimal / DMS / UTM (WGS84, Snyder)
+│   ├── orbital.py      tomographie orbitale 100 % satellite (SAR L/P ALOS-2
+│                   PALSAR/NISAR/BIOMASS, thermique jour/nuit TIRS/ECOSTRESS,
+│                   gravimag GRACE-FO/GOCE/Swarm), atténuation par terrain
+├── geo.py          conversions décimal / DMS / UTM (WGS84, Snyder)
 │   ├── exports.py      KML / GPX / CSV + rapport HTML imprimable
 │   ├── realdata.py     données réelles ouvertes (Open-Meteo, NASA POWER,
 │   │                   Bouguer réel, profil topographique)
@@ -225,5 +259,6 @@ python3 -m unittest discover -s tests -v
     ├── test_realdata.py
     ├── test_geo.py
     ├── test_tomography.py
+    ├── test_orbital.py
     └── test_exports.py
 ```

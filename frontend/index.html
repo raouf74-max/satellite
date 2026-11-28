@@ -147,7 +147,7 @@
       <button class="tab" data-view="mag">Carte magnétique (plan)</button>
       <button class="tab" data-view="sat">Satellite &amp; fusion</button>
       <button class="tab" data-view="topo">Topographie</button>
-      <button class="tab" data-view="tomo">Sous-sol (tomographie)</button>
+      <button class="tab" data-view="tomo">Sous-sol (orbital)</button>
       <button class="tab" data-view="table">Détections</button>
     </div>
 
@@ -189,29 +189,27 @@
 
     <div id="view-tomo" class="view">
       <div class="tomo-controls">
-        <label>Sol
-          <select id="tomo_soil"></select>
+        <label>Terrain
+          <select id="orb_terrain"></select>
         </label>
-        <label>Antenne GPR
-          <select id="tomo_freq">
-            <option value="0">Auto</option>
-            <option value="100">100 MHz — grande profondeur</option>
-            <option value="200">200 MHz</option>
-            <option value="400">400 MHz</option>
-            <option value="900">900 MHz — haute résolution</option>
+        <label>Bande SAR
+          <select id="orb_band">
+            <option value="auto">Auto</option>
           </select>
         </label>
         <label>Longueur axe (m)
           <input id="tomo_length" type="number" min="5" max="500" step="5" value="40">
         </label>
-        <label>Profondeur de scan : <span id="tomo_depth_val">10 m</span>
-          <input id="tomo_depth" type="range" min="0.5" max="100" step="0.5" value="10">
+        <label>Profondeur de pénétration : <span id="tomo_depth_val">10 m</span>
+          <input id="tomo_depth" type="range" min="1" max="100" step="1" value="10">
         </label>
-        <button id="btn_tomo" class="primary">⚡ Scanner le sous-sol</button>
+        <button id="btn_tomo" class="primary">🛰️ Scan orbital</button>
       </div>
       <div class="canvas-wrap"><canvas id="tomo_canvas"></canvas></div>
-      <p class="hint" id="tomo_hint">Coupe verticale combinant GPR + induction électromagnétique +
-      inversion gravimagnétique. L'axe mesuré sur la carte est utilisé si disponible.</p>
+      <p class="hint" id="tomo_hint">Coupe tomographique EXCLUSIVEMENT satellitaire : SAR basse
+      fréquence (ALOS-2 PALSAR / NISAR / ESA BIOMASS) + inertie thermique jour/nuit
+      (Landsat TIRS / ECOSTRESS) + inversion gravimagnétique (GRACE-FO / GOCE / Swarm).
+      L'axe tracé sur la carte est utilisé si disponible — aucun équipement au sol.</p>
       <div id="tomo_targets"></div>
     </div>
 
@@ -229,8 +227,9 @@
 </main>
 
 <footer>
-  GeoDetect v1.3 — GPR + magnétométrie + tomographie souterraine (GPR/EMI/gravimag),
-  carte Leaflet, données réelles sans clé API, profil topographique, exports KML/GPX/CSV.
+  GeoDetect v1.4 — tomographie orbitale du sous-sol (SAR L/P, thermique jour/nuit,
+  gravimag — sans GPR au sol), carte Leaflet, données réelles sans clé API,
+  profil topographique, exports KML/GPX/CSV, rapport imprimable.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

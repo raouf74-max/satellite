@@ -26,7 +26,8 @@ def _esc(text):
 # Collecte des entites a exporter
 # --------------------------------------------------------------------------
 
-def collect_entities(sat=None, survey=None, fusion=None, tomo=None):
+def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
+                     orbital=None):
     """Renvoie (points, lignes) a exporter.
 
     points : [{name, lat, lon, description}]
@@ -97,6 +98,32 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None):
                     f"Profondeur {t['depth_m']} m, volume estime "
                     f"{t['volume_m3']} m3, confiance {t['confidence_pct']}%"),
             })
+
+    if orbital:
+        axis = orbital.get("axis") or {}
+        if axis:
+            coords = [(axis["lat1"], axis["lon1"]), (axis["lat2"], axis["lon2"])]
+            lines.append({
+                "name": "Axe de scan orbital",
+                "coords": coords,
+                "description": (f"Longueur {axis.get('length_m')} m, azimuth "
+                                f"{axis.get('azimuth_deg')} deg, terrain : "
+                                f"{orbital.get('terrain_label', '?')}, bande : "
+                                f"{orbital.get('band', '?')}"),
+            })
+        for i, t in enumerate(orbital.get("targets", []), 1):
+            g = t.get("geo")
+            if not g:
+                continue
+            points.append({
+                "name": f"Cible satellite : {t['nature_label']} #{i}",
+                "lat": g["lat"], "lon": g["lon"],
+                "description": (
+                    f"Profondeur {t['depth_m']} m, volume estime "
+                    f"{t['volume_m3']} m3, confiance {t['confidence_pct']}%, "
+                    f"SAR {t['measured']['sar_db']} dB, "
+                    f"dT jour-nuit {t['measured']['delta_t_jour_nuit_k']} K"),
+            })
     return points, lines
 
 
@@ -104,8 +131,9 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None):
 # KML
 # --------------------------------------------------------------------------
 
-def build_kml(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect"):
-    points, lines = collect_entities(sat, survey, fusion, tomo)
+def build_kml(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
+              orbital=None):
+    points, lines = collect_entities(sat, survey, fusion, tomo, orbital)
     placemarks = []
     for p in points:
         placemarks.append(f"""    <Placemark>
@@ -136,8 +164,9 @@ def build_kml(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect"):
 # GPX
 # --------------------------------------------------------------------------
 
-def build_gpx(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect"):
-    points, _ = collect_entities(sat, survey, fusion, tomo)
+def build_gpx(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
+              orbital=None):
+    points, _ = collect_entities(sat, survey, fusion, tomo, orbital)
     wpts = []
     for p in points:
         wpts.append(f"""<wpt lat="{p['lat']:.6f}" lon="{p['lon']:.6f}">
@@ -156,12 +185,12 @@ def build_gpx(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect"):
 # CSV
 # --------------------------------------------------------------------------
 
-def build_csv(sat=None, survey=None, fusion=None, tomo=None):
+def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None):
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["categorie", "nom", "latitude", "longitude",
                      "profondeur_m", "volume_m3", "confiance_pct", "details"])
-    points, lines = collect_entities(sat, survey, fusion, tomo)
+    points, lines = collect_entities(sat, survey, fusion, tomo, orbital)
     for p in points:
         writer.writerow(["point", p["name"], round(p["lat"], 6), round(p["lon"], 6),
                          "", "", "", p["description"]])
@@ -176,6 +205,17 @@ def build_csv(sat=None, survey=None, fusion=None, tomo=None):
                              g.get("lat", ""), g.get("lon", ""),
                              t["depth_m"], t["volume_m3"], t["confidence_pct"],
                              f"taille {t['size_m']} m, axe x={t['x_m']} m"])
+    if orbital:
+        for t in orbital.get("targets", []):
+            g = t.get("geo") or {}
+            m = t.get("measured", {})
+            writer.writerow(["cible_orbitale", t["nature_label"],
+                             g.get("lat", ""), g.get("lon", ""),
+                             t["depth_m"], t["volume_m3"], t["confidence_pct"],
+                             f"taille {t['size_m']} m, axe x={t['x_m']} m, "
+                             f"SAR {m.get('sar_db')} dB, "
+                             f"dT jour-nuit {m.get('delta_t_jour_nuit_k')} K, "
+                             f"densite {m.get('contraste_densite')} g/cm3"])
     return buf.getvalue()
 
 
@@ -190,7 +230,8 @@ def _table(headers, rows):
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def build_report_html(sat=None, survey=None, fusion=None, tomo=None):
+def build_report_html(sat=None, survey=None, fusion=None, tomo=None,
+                      orbital=None):
     lat = lon = None
     if sat:
         lat, lon = sat["geo"]["lat"], sat["geo"]["lon"]
@@ -288,6 +329,30 @@ conductivite elevee sans dipole ; cavite = echo double + resistivite elevee +
 deficit de densite ; maconnerie/roche = contraste positif modere ; nappe =
 reflecteur planaire + conductivite elevee + deficit de densite.</p>"""
 
+    orbital_html = "<h2>6. Tomographie orbitale (satellite)</h2>" \
+        "<p>Non realisee.</p>"
+    if orbital:
+        pen = orbital["penetration"]
+        rows = [[t["nature_label"], t["x_m"], t["depth_m"], t["size_m"],
+                 t["volume_m3"], f"{t['measured']['sar_db']} dB",
+                 f"{t['measured']['delta_t_jour_nuit_k']} K",
+                 f"{t['confidence_pct']}%"] for t in orbital["targets"]]
+        orbital_html = f"""
+<h2>6. Tomographie orbitale (satellite, sans GPR au sol)</h2>
+<p>Axe : {orbital['axis']['source']} &mdash; longueur {orbital['axis']['length_m']} m,
+azimuth {orbital['axis']['azimuth_deg']}&deg;. Terrain : {orbital['terrain_label']}
+(attenuation SAR {orbital['terrain_props']['atten_sar_db_m']} dB/m, inertie
+{orbital['terrain_props']['inertia']} J/m2/K/s). Bande SAR : {orbital['band_label']}.
+Penetration orbitale : SAR {pen['sar_m']} m, thermique {pen['thermal_m']} m,
+gravimagnetique {pen['gravmag_m']} m.</p>
+{_table(["Nature", "X sur axe (m)", "Profondeur (m)", "Taille (m)",
+         "Volume (m3)", "SAR", "dT jour-nuit", "Confiance"], rows)}
+<p class="note">Capteurs : {orbital['sensors']['sar']} ;
+{orbital['sensors']['thermal']} ;
+{orbital['sensors']['gravmag']}. Champ magnetique local (WMM) :
+{orbital['geomag']['total_intensity_nt']} nT, inclinaison
+{orbital['geomag']['inclination_deg']}&deg;.</p>"""
+
     summary_html = ""
     if fusion and fusion.get("summary"):
         s = fusion["summary"]
@@ -325,6 +390,6 @@ WMM-2025). Valeurs de simulation a but pedagogique et de demonstration.</p>
 {layers_html}
 {det_html}
 {zone_html}
-{tomo_html}
+{tomo_html}\n{orbital_html}
 </body></html>
 """
