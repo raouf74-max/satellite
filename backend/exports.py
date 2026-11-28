@@ -121,8 +121,11 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
                 "description": (
                     f"Profondeur {t['depth_m']} m, volume estime "
                     f"{t['volume_m3']} m3, confiance {t['confidence_pct']}%, "
-                    f"SAR {t['measured']['sar_db']} dB, "
-                    f"dT jour-nuit {t['measured']['delta_t_jour_nuit_k']} K"),
+                    f"geometrie reguliere {t['geometrie_pct']}% "
+                    f"(forme {t['forme']}), SAR {t['measured']['sar_db']} dB, "
+                    f"dT jour-nuit {t['measured']['delta_t_jour_nuit_k']} K, "
+                    f"dipole {t['measured']['anomalie_mag_nt']} nT, "
+                    f"polarimetrie EM {t['measured']['polarimetrie_em_pct']}%"),
             })
     return points, lines
 
@@ -213,9 +216,12 @@ def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None):
                              g.get("lat", ""), g.get("lon", ""),
                              t["depth_m"], t["volume_m3"], t["confidence_pct"],
                              f"taille {t['size_m']} m, axe x={t['x_m']} m, "
-                             f"SAR {m.get('sar_db')} dB, "
+                             f"forme {t.get('forme', '?')}, geometrie "
+                             f"{m.get('geometrie_pct')}%, SAR {m.get('sar_db')} dB, "
                              f"dT jour-nuit {m.get('delta_t_jour_nuit_k')} K, "
-                             f"densite {m.get('contraste_densite')} g/cm3"])
+                             f"densite {m.get('contraste_densite')} g/cm3, "
+                             f"dipole {m.get('anomalie_mag_nt')} nT, "
+                             f"polarimetrie EM {m.get('polarimetrie_em_pct')}%"])
     return buf.getvalue()
 
 
@@ -334,19 +340,27 @@ reflecteur planaire + conductivite elevee + deficit de densite.</p>"""
     if orbital:
         pen = orbital["penetration"]
         rows = [[t["nature_label"], t["x_m"], t["depth_m"], t["size_m"],
-                 t["volume_m3"], f"{t['measured']['sar_db']} dB",
+                 t["volume_m3"], f"{t['geometrie_pct']}% ({t['forme']})",
+                 f"{t['measured']['sar_db']} dB",
                  f"{t['measured']['delta_t_jour_nuit_k']} K",
+                 f"{t['measured']['anomalie_mag_nt']} nT",
+                 f"{t['measured']['polarimetrie_em_pct']}%",
                  f"{t['confidence_pct']}%"] for t in orbital["targets"]]
+        mode_html = ""
+        if orbital.get("prospection_mode_label"):
+            mode_html = (f"Mode de ciblage : <b>"
+                         f"{orbital['prospection_mode_label']}</b>. ")
         orbital_html = f"""
 <h2>6. Tomographie orbitale (satellite, sans GPR au sol)</h2>
 <p>Axe : {orbital['axis']['source']} &mdash; longueur {orbital['axis']['length_m']} m,
 azimuth {orbital['axis']['azimuth_deg']}&deg;. Terrain : {orbital['terrain_label']}
 (attenuation SAR {orbital['terrain_props']['atten_sar_db_m']} dB/m, inertie
 {orbital['terrain_props']['inertia']} J/m2/K/s). Bande SAR : {orbital['band_label']}.
-Penetration orbitale : SAR {pen['sar_m']} m, thermique {pen['thermal_m']} m,
-gravimagnetique {pen['gravmag_m']} m.</p>
+{mode_html}Penetration orbitale : SAR {pen['sar_m']} m, thermique
+{pen['thermal_m']} m, gravimagnetique {pen['gravmag_m']} m.</p>
 {_table(["Nature", "X sur axe (m)", "Profondeur (m)", "Taille (m)",
-         "Volume (m3)", "SAR", "dT jour-nuit", "Confiance"], rows)}
+         "Volume (m3)", "Geometrie", "SAR", "dT jour-nuit", "Dipole mag.",
+         "Polarimetrie EM", "Confiance"], rows)}
 <p class="note">Capteurs : {orbital['sensors']['sar']} ;
 {orbital['sensors']['thermal']} ;
 {orbital['sensors']['gravmag']}. Champ magnetique local (WMM) :

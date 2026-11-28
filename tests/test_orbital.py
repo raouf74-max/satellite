@@ -144,5 +144,116 @@ class TestOrbitalTomography(unittest.TestCase):
         self.assertIn("penetration", payload)
 
 
+class TestModesProspection(unittest.TestCase):
+    """v1.5 : modes de prospection ciblee (coffres fer/cuivre, cavites)."""
+
+    def _build(self, **kw):
+        params = dict(lat=36.7205, lon=3.1762, length_m=80, max_depth_m=20,
+                      terrain="sable_sec", band="P")
+        params.update(kw)
+        return orbital.build_orbital_tomography(**params)
+
+    def test_modes_presents(self):
+        self.assertEqual(set(orbital.PROSPECTION_MODES),
+                         {"general", "coffres_metalliques", "cavites_puits_silos"})
+        for m in orbital.PROSPECTION_MODES.values():
+            self.assertIn("label", m)
+            self.assertIn("weights", m)
+            self.assertIn("planted", m)
+
+    def test_mode_in_result_and_determinism(self):
+        for mode in orbital.PROSPECTION_MODES:
+            a = self._build(mode=mode)
+            b = self._build(mode=mode)
+            self.assertEqual(a, b)
+            self.assertEqual(a["prospection_mode"], mode)
+            self.assertTrue(a["prospection_mode_label"])
+
+    def test_unknown_mode_fallback(self):
+        orb = self._build(mode="inexistant")
+        self.assertEqual(orb["prospection_mode"], "general")
+
+    def test_mode_changes_scan(self):
+        a = self._build(mode="general")
+        b = self._build(mode="coffres_metalliques")
+        self.assertNotEqual(a["targets"], b["targets"])
+
+    def test_section_has_magnetic_channel(self):
+        orb = self._build()
+        self.assertIn("mag", orb["section"])
+        self.assertEqual(len(orb["section"]["mag"]), orbital.SECTION_NZ)
+
+    def test_targets_have_geometry_and_signature(self):
+        for mode in orbital.PROSPECTION_MODES:
+            orb = self._build(mode=mode, seed=7)
+            for t in orb["targets"]:
+                self.assertGreaterEqual(t["geometrie_pct"], 5.0)
+                self.assertLessEqual(t["geometrie_pct"], 99.0)
+                self.assertIn(t["forme"],
+                              ("rectangulaire", "circulaire", "irreguliere"))
+                sig = t["signature"]
+                for key in ("dipole_mag_nt", "retrodiffusion_sar_db",
+                            "inertie_thermique_k", "polarimetrie_em_pct",
+                            "geometrie_pct", "forme"):
+                    self.assertIn(key, sig)
+                self.assertIn("polarimetrie_em_pct", t["measured"])
+                self.assertGreaterEqual(t["measured"]["polarimetrie_em_pct"], 5.0)
+                self.assertLessEqual(t["measured"]["polarimetrie_em_pct"], 99.0)
+
+    def test_coffre_fer_signature(self):
+        """Dipole magnetique fort pour le fer (ferromagnetique)."""
+        found = False
+        for seed in range(15):
+            orb = self._build(mode="coffres_metalliques", seed=seed)
+            for t in orb["targets"]:
+                if "Fer" in t["nature_label"]:
+                    found = True
+                    self.assertGreater(t["measured"]["anomalie_mag_nt"], 100.0)
+        self.assertTrue(found)
+
+    def test_coffre_cuivre_signature(self):
+        """Pas de dipole statique mais polarimetrerie EM forte pour le cuivre."""
+        found = False
+        for seed in range(15):
+            orb = self._build(mode="coffres_metalliques", seed=seed)
+            for t in orb["targets"]:
+                if "Cuivre" in t["nature_label"]:
+                    found = True
+                    self.assertLess(t["measured"]["anomalie_mag_nt"], 150.0)
+                    self.assertGreaterEqual(
+                        t["measured"]["polarimetrie_em_pct"], 55.0)
+        self.assertTrue(found)
+
+    def test_cavite_mode_labels(self):
+        orb = self._build(mode="cavites_puits_silos", seed=3)
+        for t in orb["targets"]:
+            if t["nature"] == "cavite":
+                self.assertTrue("Cavit" in t["nature_label"])
+                self.assertIn(t["forme"],
+                              ("circulaire", "rectangulaire", "irreguliere"))
+
+    def test_crop_marks_only_shallow(self):
+        for seed in range(6):
+            orb = self._build(mode="cavites_puits_silos", seed=seed)
+            for t in orb["targets"]:
+                crop = t["signature"]["crop_mark"]
+                if crop is not None:
+                    self.assertLessEqual(
+                        t["depth_m"],
+                        max(4.0, orb["penetration"]["thermal_m"]) + 1e-9)
+                    self.assertIn("ndvi_anom_pct", crop)
+                    self.assertIn("ndwi_anom_pct", crop)
+
+    def test_mode_weights_applied(self):
+        # en mode cavites, la thermique domine le composite
+        self.assertGreater(
+            orbital.PROSPECTION_MODES["cavites_puits_silos"]["weights"]["thermal"],
+            orbital.PROSPECTION_MODES["cavites_puits_silos"]["weights"]["sar"])
+        # en mode coffres, le SAR domine
+        self.assertGreater(
+            orbital.PROSPECTION_MODES["coffres_metalliques"]["weights"]["sar"],
+            orbital.PROSPECTION_MODES["coffres_metalliques"]["weights"]["thermal"])
+
+
 if __name__ == "__main__":
     unittest.main()

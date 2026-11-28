@@ -22,7 +22,8 @@ API REST :
   POST /api/tomography            -> tomographie du sous-sol (coupe 2D + cibles)
   GET  /api/tomography/<id>       -> tomographie enregistree
   POST /api/orbital               -> tomographie ORBITALE (SAR L/P, thermique,
-                                     gravimag : aucun equipement au sol)
+                                     gravimag : aucun equipement au sol,
+                                     mode de ciblage physique optional)
   GET  /api/orbital/<id>          -> tomographie orbitale enregistree
 
 Sans dependance externe : http.server de la bibliotheque standard.
@@ -316,7 +317,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.4"
+    server_version = "GeoDetect/1.5"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -357,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
                 "target_types": {k: v["label"] for k, v in tomo_mod.TARGET_TYPES.items()},
                 "orbital_terrains": {k: v["label"]
                                      for k, v in orbital_mod.ORBITAL_TERRAINS.items()},
+                "prospection_modes": {k: v["label"]
+                                      for k, v in orbital_mod.PROSPECTION_MODES.items()},
                 "sar_bands": {k: v["label"] for k, v in orbital_mod.SAR_BANDS.items()},
                 "defaults": DEFAULT_PARAMS,
             })
@@ -634,11 +637,12 @@ class Handler(BaseHTTPRequestHandler):
             band = body.get("band", "L")
             seed = body.get("seed")
             axis = body.get("axis")
+            mode = body.get("mode", "general")
             t0 = time.time()
             try:
                 orb = orbital_mod.build_orbital_tomography(
                     lat, lon, length_m=float(length), max_depth_m=float(depth),
-                    terrain=terrain, band=band, seed=seed, axis=axis)
+                    terrain=terrain, band=band, seed=seed, axis=axis, mode=mode)
             except Exception as exc:
                 self._send(500, {"error": f"tomographie orbitale impossible : {exc}"})
                 return

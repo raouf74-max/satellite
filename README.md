@@ -133,6 +133,34 @@ rapport imprimable).
   orbitale » dans le rapport imprimable).
   API : `GET /api/satellite/{id}/export?...&orb_id`, `GET /api/orbital/{id}`.
 
+### Modes de prospection ciblée (v1.5)
+- **Sélecteur « Mode de Ciblage Physique »** sur la coupe orbitale :
+  1. **Exploration générale** (pondérations équilibrées) ;
+  2. **Coffres métalliques (Fer / Cuivre)** — SAR et dipôle magnétique
+     surpondérés, distribution des cibles orientée métal ;
+  3. **Cavités, Puits & Silos** — **inertie thermique jour/nuit prioritaire**
+     (isolation de l'air, capacité de l'eau) et gravimag maintenu.
+- **Discrimination physique ferreux / non-ferreux** : canal magnétique
+  **dipolaire indépendant** (le fer ferromagnétique donne une anomalie
+  > 150 nT, le cuivre/bronze conducteur n'en donne pas) + **réponse
+  polarimétrique/EM** (forte pour les conducteurs sans dipôle) ;
+  chaque cible métallique est libellée « Coffre métallique — Dominance Fer »,
+  « Coffre métallique — Dominance Cuivre » ou masse/conducteur selon la
+  signature mesurée.
+- **Indice de régularité géométrique (%)** par cible : remplissage de
+  l'enveloppe + allongement distinguent un **objet manufacturé**
+  (boîte/coffre, angles droits, forme rectangulaire) d'une **roche naturelle
+  irrégulière** ; forme qualifiée rectangulaire / circulaire / irrégulière.
+- **Crop marks NDVI/NDWI** : pour les cibles peu profondes (dans la portée
+  thermique), anomalies de végétation (stress au-dessus d'un vide) et
+  d'humidité (nappe) en **motifs circulaires (puits)** ou **rectangulaires
+  (silos/chambres)**, affichées dans la signature détaillée.
+- **Tableau des signatures** : nature estimée, géométrie %, profondeur, SAR,
+  ΔT jour–nuit, dipôle mag., polarimétrie EM et signature détaillée (forme +
+  crop marks) ; exportés dans le CSV, KML et le rapport imprimable.
+  API : `POST /api/orbital` accepte `"mode"` ; `/api/config` liste
+  `prospection_modes`.
+
 ### Interface
 - **Tableau de bord** : radargramme interactif, carte magnétique en plan,
   vue satellite multi-couches (composite + 4 couches + sous-couches spectrales),
@@ -201,7 +229,7 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 
 | Méthode | Route | Description |
 |---|---|---|
-| GET  | `/api/config` | types de sol, terrains orbitaux, bandes SAR + paramètres par défaut |
+| GET  | `/api/config` | types de sol, terrains orbitaux, bandes SAR, modes de ciblage + paramètres par défaut |
 | POST | `/api/survey` | crée une prospection (corps JSON = paramètres) |
 | GET  | `/api/survey/{id}` | données complètes (radargramme, grille magnétique) |
 | POST | `/api/survey/{id}/detect` | lance la détection (`{"detection_threshold": 0.9}`) |
@@ -219,7 +247,7 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/profile` | profil d'élévation réel `?lat1&lon1&lat2&lon2&n` (Copernicus DEM) |
 | POST | `/api/tomography` | tomographie sous-sol `{lat, lon, length_m, max_depth_m, soil, freq_mhz, axis?}` |
 | GET  | `/api/tomography/{id}` | tomographie enregistrée (sans grille) |
-| POST | `/api/orbital` | tomographie ORBITALE `{lat, lon, length_m, max_depth_m (1–100), terrain, band (L/P), axis?}` |
+| POST | `/api/orbital` | tomographie ORBITALE `{lat, lon, length_m, max_depth_m (1–100), terrain, band (L/P), mode?, axis?}` |
 | GET  | `/api/orbital/{id}` | tomographie orbitale enregistrée (sans grille) |
 
 ## Tests

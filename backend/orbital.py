@@ -70,6 +70,32 @@ SECTION_NZ = 96
 #           refroidissement évaporatif (négatif)
 #   dens  : contraste de densité (g/cm3) pour l'inversion gravimétrique
 #   mag   : anomalie magnétique réduite au pôle (nT, corps de 1 m à 5 m)
+# Modes de prospection ciblee : pondération des capteurs orbitaux et
+# distribution des cibles, orientés par la signature physique recherchée.
+PROSPECTION_MODES = {
+    "general": {
+        "label": "Exploration générale",
+        "weights": {"sar": 1.0, "thermal": 0.8, "gravmag": 0.8},
+        "planted": [("cavite", 0.30), ("metal_ferreux", 0.18),
+                    ("metal_non_ferreux", 0.12), ("maconnerie", 0.24),
+                    ("aquifere", 0.16)],
+    },
+    "coffres_metalliques": {
+        "label": "Coffres métalliques (Fer / Cuivre)",
+        "weights": {"sar": 1.6, "thermal": 0.9, "gravmag": 1.3},
+        "planted": [("metal_ferreux", 0.45), ("metal_non_ferreux", 0.35),
+                    ("maconnerie", 0.12), ("cavite", 0.08),
+                    ("aquifere", 0.0)],
+    },
+    "cavites_puits_silos": {
+        "label": "Cavités, Puits & Silos",
+        "weights": {"sar": 0.7, "thermal": 1.6, "gravmag": 1.0},
+        "planted": [("cavite", 0.45), ("maconnerie", 0.35),
+                    ("aquifere", 0.15), ("metal_ferreux", 0.03),
+                    ("metal_non_ferreux", 0.02)],
+    },
+}
+
 ORB_SIGNATURES = {
     "metal_ferreux":     {"sar": +12.0, "thdn": +0.8, "dens": +1.5, "mag": 1.0},
     "metal_non_ferreux": {"sar": +9.0,  "thdn": +0.5, "dens": +0.8, "mag": 0.05},
@@ -111,12 +137,17 @@ def penetration_orbitale(terrain, band):
     }
 
 
-def _planted_targets(rng, length, max_depth):
+def _planted_targets(rng, length, max_depth, mode="general", pen=None):
     n = rng.randint(4, 7)
-    weights = [("cavite", 0.30), ("metal_ferreux", 0.18),
-               ("metal_non_ferreux", 0.12), ("maconnerie", 0.24),
-               ("aquifere", 0.16)]
+    mode_def = PROSPECTION_MODES.get(mode, PROSPECTION_MODES["general"])
+    weights = mode_def["planted"]
     margin = max(1.5, length * 0.05)
+    # les capteurs orbitaux ne revele raisonnablement que ce qui est dans
+    # leur portee (SAR/thermique) ; plus profond, seul le gravimag reagit
+    z_reach = max_depth
+    if pen:
+        z_reach = max(1.0, min(max_depth - 0.5,
+                               1.15 * max(pen["sar_m"], pen["thermal_m"]) + 1.0))
     targets = []
     for _ in range(n):
         r = rng.random()
@@ -130,19 +161,26 @@ def _planted_targets(rng, length, max_depth):
         if ttype == "aquifere":
             continue
         size = rng.uniform(0.6, 3.0) if ttype != "maconnerie" else rng.uniform(1.5, 6.0)
-        z = rng.uniform(0.5, max(0.8, max_depth - 0.5))
+        z = rng.uniform(0.5, max(0.8, z_reach))
         targets.append({"type": ttype, "x": rng.uniform(margin, length - margin),
                         "z": round(z, 2), "r": round(size, 2)})
-    targets.append({"type": "aquifere", "x": length / 2.0,
-                    "z": round(max_depth * rng.uniform(0.30, 0.65), 2),
-                    "r": round(length * rng.uniform(0.12, 0.25), 2)})
+    if dict(weights).get("aquifere", 0) > 0:
+        targets.append({"type": "aquifere", "x": length / 2.0,
+                        "z": round(max_depth * rng.uniform(0.30, 0.65), 2),
+                        "r": round(length * rng.uniform(0.12, 0.25), 2)})
     return targets
 
 
 def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
                              terrain="sable_sec", band="L", seed=None,
-                             axis=None):
-    """Coupe tomographique orbitale le long de l'axe (max_depth 1..100 m)."""
+                             axis=None, mode="general"):
+    """Coupe tomographique orbitale le long de l'axe (max_depth 1..100 m).
+
+    `mode` : profil de prospection ciblee (cle de PROSPECTION_MODES).
+    """
+    if mode not in PROSPECTION_MODES:
+        mode = "general"
+    mode_def = PROSPECTION_MODES[mode]
     if terrain not in ORBITAL_TERRAINS:
         terrain = "sable_sec"
     terrain_props = ORBITAL_TERRAINS[terrain]
@@ -151,8 +189,9 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
     max_depth_m = max(1.0, min(100.0, float(max_depth_m)))
 
     pen = penetration_orbitale(terrain_props, band)
-    rng = random.Random(_coord_seed(lat, lon, max_depth_m, terrain, band, seed))
-    planted = _planted_targets(rng, length_m, max_depth_m)
+    rng = random.Random(_coord_seed(lat, lon, max_depth_m, terrain, band, seed)
+                        + sum(ord(c) for c in mode) * 211)
+    planted = _planted_targets(rng, length_m, max_depth_m, mode, pen)
 
     nx, nz = SECTION_NX, SECTION_NZ
     dx_cell = length_m / (nx - 1)
@@ -161,6 +200,7 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
     sar = [[0.0] * nx for _ in range(nz)]
     thdn = [[0.0] * nx for _ in range(nz)]
     gravmag = [[0.0] * nx for _ in range(nz)]
+    mag = [[0.0] * nx for _ in range(nz)]  # dipole ferromagnetique (nT)
 
     for tgt in planted:
         sig = ORB_SIGNATURES[tgt["type"]]
@@ -195,19 +235,27 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
                 dist = math.sqrt((dxr - edge_x) ** 2 + (dzr - edge_z) ** 2)
                 beam = math.exp(-(dist / (1.2 * r + 0.6)) ** 2)
                 sar[j][i] += w_sar * sig["sar"] * beam / (1.0 + dist * 0.2)
+                # dipole magnetique : fort pour le fer (ferromagnetique),
+                # quasi nul pour le cuivre/bronze (conducteur non magnetique)
+                dip = math.exp(-(dist / (1.5 * r + 1.0)) ** 2)
+                mag[j][i] += w_gm * sig["mag"] * (r ** 1.5) * 220.0 * dip
                 halo = r * 1.5 + 1.0
                 lateral = math.exp(-(dxr * dxr) / (2.0 * halo * halo))
                 vertical = math.exp(-(dzr * dzr) / (2.0 * halo * halo))
                 thdn[j][i] += w_th * sig["thdn"] * lateral * vertical
                 gravmag[j][i] += w_gm * sig["dens"] * lateral * vertical * 0.8
 
+    mag_noise = 5.0 + terrain_props["mag_noise"]
     for j in range(nz):
         for i in range(nx):
             sar[j][i] += rng.gauss(0.0, 0.6)
             thdn[j][i] += rng.gauss(0.0, 0.25)
             gravmag[j][i] += rng.gauss(0.0, 0.02)
+            mag[j][i] += rng.gauss(0.0, mag_noise)
 
-    # ---- image composite ponderee par la pénétration de chaque capteur ----
+    # ---- image composite ponderee par la penetration de chaque capteur ----
+    # et par le profil de prospection choisi (mode de ciblage physique)
+    mw = mode_def["weights"]
     composite = []
     for j in range(nz):
         z = j * dz_cell
@@ -216,9 +264,10 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
         w_gm = 1.0 / (1.0 + z / 40.0)
         row = []
         for i in range(nx):
-            row.append(abs(w_sar * sar[j][i]) / 12.0
-                       + 0.8 * abs(w_th * thdn[j][i]) / 2.8
-                       + 0.8 * abs(w_gm * gravmag[j][i]) / 1.5)
+            row.append(mw["sar"] * abs(w_sar * sar[j][i]) / 12.0
+                       + 0.8 * mw["thermal"] * abs(w_th * thdn[j][i]) / 2.8
+                       + 0.8 * mw["gravmag"] * abs(w_gm * gravmag[j][i]) / 1.5
+                       + 0.5 * abs(mag[j][i]) / 600.0)
         composite.append(row)
 
     flat = sorted(v for row in composite for v in row)
@@ -294,22 +343,39 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
         sar_anom = _mean(sar)
         th_anom = _mean(thdn)
         dens_here = _mean(gravmag)
-        mag_here = abs(dens_here) * 250.0 * (1.0 + z / 10.0)
+        mag_anom = _mean(mag)
 
         is_layer = (max(js) - min(js)) <= 3 and width_m > 0.4 * length_m
+
+        # ---- indice de regularite geometrique (objet manufacturier vs roche) ----
+        bbox_cells = (max(js) - min(js) + 1) * (max(is_) - min(is_) + 1)
+        fill = len(cells) / max(1, bbox_cells)
+        aspect = (width_m + dx_cell) / max(0.1, height_m + dz_cell)
+        geom_pct = max(5.0, min(99.0, 100.0 * fill * 1.08))
+        if fill >= 0.80 or (fill >= 0.55 and aspect >= 1.6):
+            forme = "rectangulaire"
+        elif 0.55 < fill < 0.92 and 0.6 < aspect < 1.7:
+            forme = "circulaire"
+        else:
+            forme = "irreguliere"
 
         # un canal qui ne penetre pas jusqu'a la cible ne participe pas
         # a la classification (visibilite physique par profondeur)
         vis_sar = math.exp(-(z / max(0.3, pen["sar_m"])) ** 2 * 2.0)
         vis_th = math.exp(-(z / max(0.5, pen["thermal_m"])) ** 2 * 1.5)
         vis_gm = 1.0 / (1.0 + z / 40.0)
+        mag_ratio = min(1.0, abs(mag_anom) / 300.0)
+        th_contrast = min(1.0, abs(th_anom) / 2.8)
+        # reponse EM/polarimetrique : forte pour les conducteurs sans dipole
+        polar_pct = max(5.0, min(99.0, 20.0 + 70.0 * min(1.0, sar_anom / 9.0)
+                                 * (1.0 - mag_ratio) + 20.0 * th_contrast))
         scores = {}
         for tkey, sig in ORB_SIGNATURES.items():
             d = 0.0
             d += vis_sar * ((min(14.0, sar_anom) - sig["sar"]) / 6.0) ** 2 * 1.2
             d += vis_th * ((min(3.2, th_anom) - sig["thdn"]) / 1.4) ** 2 * 1.4
             d += vis_gm * ((max(-1.2, min(1.6, dens_here)) - sig["dens"]) / 0.9) ** 2 * 1.0
-            d += vis_gm * (min(1.0, mag_here / 250.0) - sig["mag"]) ** 2 * 1.6
+            d += vis_gm * (mag_ratio - sig["mag"]) ** 2 * 2.4
             scores[tkey] = d
         best_key = "aquifere" if is_layer else min(scores, key=scores.get)
         nature = "nappe_eau" if best_key == "aquifere" else best_key
@@ -336,20 +402,78 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
             volume = 4.18879 * r_est ** 3
         volume = max(0.05, volume)
 
+        # ---- discrimination ferreux / non-ferreux (dipole vs conducteur) ----
+        if nature == "metal_ferreux":
+            if mag_anom > 150.0 and geom_pct >= 55.0:
+                refined = "Coffre métallique — Dominance Fer"
+            elif mag_anom > 150.0:
+                refined = "Masse ferreuse — dipôle fort"
+            else:
+                refined = TARGET_TYPES[nature]["label"]
+        elif nature == "metal_non_ferreux":
+            if polar_pct >= 55.0 and geom_pct >= 55.0:
+                refined = "Coffre métallique — Dominance Cuivre"
+            elif polar_pct >= 55.0:
+                refined = "Conducteur non ferreux (Cuivre/Bronze probable)"
+            else:
+                refined = TARGET_TYPES[nature]["label"]
+        elif nature == "cavite":
+            if forme == "circulaire":
+                refined = "Cavité / Puits (crop mark circulaire)"
+            elif forme == "rectangulaire":
+                refined = "Cavité / Silo ou chambre (crop mark rectangulaire)"
+            else:
+                refined = TARGET_TYPES[nature]["label"]
+        else:
+            refined = TARGET_TYPES[nature]["label"]
+
+        # ---- crop marks NDVI/NDWI en surface (végétation / humidité) ----
+        crop = None
+        if z <= max(4.0, pen["thermal_m"]):
+            if nature == "cavite":
+                crop = {"forme": "circulaire" if forme == "circulaire"
+                                  else "rectangulaire",
+                        "ndvi_anom_pct": round(-2.0 - 3.0 * th_contrast, 1),
+                        "ndwi_anom_pct": round(1.0 + 2.0 * th_contrast, 1),
+                        "note": "stress végétal au-dessus du vide (TIRS/NDVI)"}
+            elif nature == "nappe_eau":
+                crop = {"forme": "rectangulaire",
+                        "ndvi_anom_pct": round(3.5, 1),
+                        "ndwi_anom_pct": round(4.0 + 2.0 * th_contrast, 1),
+                        "note": "humidité de surface (NDWI)"}
+            elif nature in ("metal_ferreux", "metal_non_ferreux", "maconnerie"):
+                crop = {"forme": "rectangulaire" if geom_pct >= 55 else "irreguliere",
+                        "ndvi_anom_pct": round(-1.0 - 1.5 * th_contrast, 1),
+                        "ndwi_anom_pct": round(0.5, 1),
+                        "note": "marque faible au-dessus de la structure"}
+
         targets.append({
             "nature": nature,
-            "nature_label": TARGET_TYPES[nature]["label"],
+            "nature_label": refined,
             "color": TARGET_TYPES[nature]["color"],
             "x_m": round(x, 2),
             "depth_m": round(z, 2),
             "size_m": round(max(width_m, height_m), 2),
             "volume_m3": round(volume, 2),
             "confidence_pct": round(confidence, 1),
+            "geometrie_pct": round(geom_pct, 1),
+            "forme": forme,
             "measured": {
                 "sar_db": round(sar_anom, 1),
                 "delta_t_jour_nuit_k": round(th_anom, 2),
                 "contraste_densite": round(dens_here, 2),
-                "anomalie_mag_nt": round(mag_here, 1),
+                "anomalie_mag_nt": round(mag_anom, 1),
+                "polarimetrie_em_pct": round(polar_pct, 1),
+                "geometrie_pct": round(geom_pct, 1),
+            },
+            "signature": {
+                "dipole_mag_nt": round(mag_anom, 1),
+                "retrodiffusion_sar_db": round(sar_anom, 1),
+                "inertie_thermique_k": round(th_anom, 2),
+                "polarimetrie_em_pct": round(polar_pct, 1),
+                "geometrie_pct": round(geom_pct, 1),
+                "forme": forme,
+                "crop_mark": crop,
             },
         })
 
@@ -392,6 +516,8 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
     return {
         "status": "ok",
         "mode": "orbital",
+        "prospection_mode": mode,
+        "prospection_mode_label": mode_def["label"],
         "lat": lat, "lon": lon,
         "length_m": round(length_m, 1),
         "max_depth_m": round(max_depth_m, 1),
@@ -413,7 +539,7 @@ def build_orbital_tomography(lat, lon, length_m=40.0, max_depth_m=10.0,
         "grid": {"nx": nx, "nz": nz, "dx_m": round(dx_cell, 3),
                  "dz_m": round(dz_cell, 3)},
         "section": {"composite": composite, "sar": sar, "thermal_dn": thdn,
-                    "gravmag": gravmag},
+                    "gravmag": gravmag, "mag": mag},
         "targets": targets,
         "axis": axis_info,
         "geomag": wmm,

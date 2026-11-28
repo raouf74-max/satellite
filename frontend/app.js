@@ -49,6 +49,18 @@ async function init() {
     if (key === cfg.defaults.soil) opt.selected = true;
     soilSel.appendChild(opt);
   }
+  const modeSel = $("orb_mode");
+  if (cfg.prospection_modes) {
+    let idx = 0;
+    for (const [key, label] of Object.entries(cfg.prospection_modes)) {
+      idx += 1;
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = idx + ". " + label;
+      if (key === "general") opt.selected = true;
+      modeSel.appendChild(opt);
+    }
+  }
   const terrSel = $("orb_terrain");
   if (cfg.orbital_terrains) {
     for (const [key, label] of Object.entries(cfg.orbital_terrains)) {
@@ -380,6 +392,7 @@ async function runOrbitalScan() {
       max_depth_m: depth,
       terrain: $("orb_terrain").value,
       band,
+      mode: $("orb_mode").value || "general",
     };
     if (state.measure.points.length >= 2) {
       const [p1, p2] = state.measure.points;
@@ -391,11 +404,11 @@ async function runOrbitalScan() {
     });
     state.tomo = orb;
     $("tomo_hint").textContent =
-      `Terrain ${orb.terrain_label} (atténuation SAR ` +
-      `${orb.terrain_props.atten_sar_db_m} dB/m) — ${orb.band_label} — ` +
-      `pénétration orbitale : SAR ${orb.penetration.sar_m} m, thermique ` +
-      `${orb.penetration.thermal_m} m, gravimag ${orb.penetration.gravmag_m} m ` +
-      `— axe : ${orb.axis.source}`;
+      `Mode : ${orb.prospection_mode_label} — terrain ${orb.terrain_label} ` +
+      `(atténuation SAR ${orb.terrain_props.atten_sar_db_m} dB/m) — ` +
+      `${orb.band_label} — pénétration orbitale : SAR ` +
+      `${orb.penetration.sar_m} m, thermique ${orb.penetration.thermal_m} m, ` +
+      `gravimag ${orb.penetration.gravmag_m} m — axe : ${orb.axis.source}`;
     renderTomoTargets();
     refreshMapOverlays();
     drawTomography();
@@ -472,15 +485,28 @@ function drawTomography() {
     " — bande " + tomo.band + " — profondeur " + tomo.max_depth_m + " m", mL, H - 8);
 }
 
+function signatureHtml(t) {
+  const s = t.signature || {};
+  const parts = [];
+  if (s.forme) parts.push("forme " + s.forme);
+  if (s.crop_mark) {
+    parts.push("crop mark " + s.crop_mark.forme
+      + " (NDVI " + s.crop_mark.ndvi_anom_pct + "%, NDWI "
+      + s.crop_mark.ndwi_anom_pct + "%)");
+  }
+  return parts.length ? parts.join(" · ") : "—";
+}
+
 function renderTomoTargets() {
   const el = $("tomo_targets");
   const tomo = state.tomo;
   if (!tomo || !tomo.targets.length) { el.innerHTML = ""; return; }
   el.innerHTML = "<h2 style='font-size:14px;color:var(--accent);margin:8px 0'>"
     + "Cibles enfouies (" + tomo.targets.length + ")</h2>"
-    + "<table><thead><tr><th>Nature probable</th><th>X sur axe</th><th>Profondeur</th>"
-    + "<th>Taille</th><th>Volume</th><th>Confiance</th><th>SAR</th>"
-    + "<th>ΔT jour-nuit</th><th>Densité</th><th>Anomalie mag.</th></tr></thead><tbody>"
+    + "<table><thead><tr><th>Nature estimée</th><th>X sur axe</th><th>Profondeur</th>"
+    + "<th>Taille</th><th>Volume</th><th>Géométrie régulière</th><th>Confiance</th>"
+    + "<th>SAR</th><th>ΔT jour-nuit</th><th>Dipôle mag.</th>"
+    + "<th>Polarimétrie EM</th><th>Signature détaillée</th></tr></thead><tbody>"
     + tomo.targets.map((t) => `
       <tr>
         <td><span class="badge" style="border-color:${t.color};color:${t.color}">${t.nature_label}</span></td>
@@ -488,11 +514,13 @@ function renderTomoTargets() {
         <td>${t.depth_m} m</td>
         <td>${t.size_m} m</td>
         <td>${t.volume_m3} m³</td>
+        <td>${t.geometrie_pct}% (${t.forme})</td>
         <td><span class="conf-bar"><span style="width:${t.confidence_pct}%"></span></span>${t.confidence_pct}%</td>
         <td>${t.measured.sar_db} dB</td>
         <td>${t.measured.delta_t_jour_nuit_k} K</td>
-        <td>${t.measured.contraste_densite} g/cm³</td>
         <td>${t.measured.anomalie_mag_nt} nT</td>
+        <td>${t.measured.polarimetrie_em_pct}%</td>
+        <td>${signatureHtml(t)}</td>
       </tr>`).join("")
     + "</tbody></table>";
 }
