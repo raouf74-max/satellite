@@ -74,6 +74,30 @@
       <button id="btn_detect" disabled>2. Analyser &amp; détecter</button>
     </div>
 
+    <h2>📍 Zone d'étude satellite</h2>
+
+    <canvas id="geo_map" title="Cliquez pour placer la zone d'étude"></canvas>
+    <p class="hint map-hint">Carte : cliquez pour sélectionner le point d'étude</p>
+
+    <div class="grid2">
+      <label>Latitude (°)
+        <input id="lat" type="number" min="-89.9" max="89.9" step="0.0001" value="35.0">
+      </label>
+      <label>Longitude (°)
+        <input id="lon" type="number" min="-179.9" max="179.9" step="0.0001" value="3.0">
+      </label>
+      <label>Rayon zone (km)
+        <input id="radius_km" type="number" min="0.5" max="500" step="0.5" value="10">
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn_satellite" class="primary">3. Acquérir les couches satellite</button>
+      <button id="btn_fusion" disabled>4. Fusionner multi-capteurs</button>
+    </div>
+
+    <div id="sat_summary" class="summary hidden"></div>
+
     <div class="options">
       <label><input id="show_truth" type="checkbox"> Afficher la vérité terrain</label>
       <label><input id="show_dets" type="checkbox" checked> Afficher les détections</label>
@@ -90,6 +114,7 @@
     <div class="tabs">
       <button class="tab active" data-view="gpr">Radar GPR (profil)</button>
       <button class="tab" data-view="mag">Carte magnétique (plan)</button>
+      <button class="tab" data-view="sat">Satellite &amp; fusion</button>
       <button class="tab" data-view="table">Détections</button>
     </div>
 
@@ -106,11 +131,25 @@
       Pic dipolaire = corps métallique.</p>
     </div>
 
+    <div id="view-sat" class="view">
+      <div class="layer-tabs">
+        <button class="layer-tab active" data-layer="composite">Composite de promesse</button>
+        <button class="layer-tab" data-layer="multispectral">Multispectral</button>
+        <button class="layer-tab" data-layer="thermal">Thermique IR</button>
+        <button class="layer-tab" data-layer="magnetic">Magnétisme crustal</button>
+        <button class="layer-tab" data-layer="gravity">Gravimétrie</button>
+      </div>
+      <div class="canvas-wrap"><canvas id="sat_canvas"></canvas></div>
+      <p class="hint" id="sat_hint">Acquérez les couches satellite (bouton 3) après avoir défini la zone GPS.</p>
+      <div id="zones_list"></div>
+    </div>
+
     <div id="view-table" class="view">
       <table id="det_table">
         <thead><tr>
           <th>#</th><th>Type</th><th>X (m)</th><th>Y (m)</th>
-          <th>Profondeur (m)</th><th>Confiance</th><th>Méthodes</th><th>Anomalie</th>
+          <th>Profondeur (m)</th><th>Confiance</th><th>Méthodes</th>
+          <th>Score satellite</th><th>Anomalie</th>
         </tr></thead>
         <tbody></tbody>
       </table>

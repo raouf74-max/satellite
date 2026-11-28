@@ -10,6 +10,10 @@ API REST :
   GET  /api/survey/<id>/report    -> rapport JSON
   GET  /api/survey/<id>/report.csv-> rapport CSV (telechargeable)
   GET  /api/surveys               -> liste des prospections
+  GET  /api/satellite/connectors  -> etat des connecteurs API reelles
+  POST /api/satellite             -> couches satellite (lat, lon, rayon km)
+  GET  /api/satellite/<id>        -> couches satellitaires d'une acquisition
+  POST /api/satellite/<id>/fusion -> fusion avec une prospection locale
 
 Sans dependance externe : http.server de la bibliotheque standard.
 """
@@ -25,6 +29,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from simulation import SOIL_TYPES, build_model, simulate_gpr, simulate_magnetic
 from detection import run_detection
+from satellite import simulate_satellite
+from fusion import fuse as fuse_data
+from connectors import connectors_status
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
@@ -47,7 +54,8 @@ DEFAULT_PARAMS = {
 }
 
 LOCK = threading.Lock()
-SURVEYS = {}  # id -> survey dict
+SURVEYS = {}   # id -> survey dict
+SATELLITE = {}  # id -> satellite acquisition dict
 
 
 def _sanitize_params(body):
@@ -158,8 +166,61 @@ def report_csv(survey):
     return buf.getvalue()
 
 
+def create_satellite(body):
+    lat = body.get("lat", 0.0)
+    lon = body.get("lon", 0.0)
+    radius_km = body.get("radius_km", 10.0)
+    seed = body.get("seed")
+    if seed is not None:
+        try:
+            seed = int(seed) & 0x7FFFFFFF
+        except (TypeError, ValueError):
+            seed = None
+    t0 = time.time()
+    sat = simulate_satellite(lat, lon, radius_km, seed=seed)
+    elapsed = round(time.time() - t0, 3)
+    sid = uuid.uuid4().hex[:12]
+    sat["id"] = sid
+    sat["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    sat["sim_seconds"] = elapsed
+    sat["source"] = "simulation"
+    with LOCK:
+        SATELLITE[sid] = sat
+        if len(SATELLITE) > 30:
+            oldest = min(SATELLITE, key=lambda s: SATELLITE[s]["created"])
+            del SATELLITE[oldest]
+    return sat
+
+
+def satellite_payload(sat, include_data=True):
+    out = {
+        "id": sat["id"],
+        "created": sat["created"],
+        "source": sat["source"],
+        "sim_seconds": sat["sim_seconds"],
+        "geo": sat["geo"],
+        "n": sat["n"],
+        "layers": {},
+    }
+    for key, layer in sat["layers"].items():
+        entry = {k: layer[k] for k in
+                 ("key", "label", "unit", "description", "sensor_hint", "bbox", "stats")}
+        if "sub_layers" in layer:
+            entry["sub_layers"] = {
+                sk: {"label": sv["label"], "unit": sv["unit"], "stats": sv["stats"]}
+                for sk, sv in layer["sub_layers"].items()
+            }
+        if include_data:
+            entry["data"] = layer["data"]
+            if "sub_layers" in layer:
+                for sk, sv in layer["sub_layers"].items():
+                    entry["sub_layers"][sk]["data"] = sv["data"]
+        out["layers"][key] = entry
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.0"
+    server_version = "GeoDetect/1.1"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -204,6 +265,25 @@ class Handler(BaseHTTPRequestHandler):
                         "soil": s["model"]["soil_label"]}
                        for s in SURVEYS.values()]
             self._send(200, {"surveys": lst})
+        elif path == "/api/satellite/connectors":
+            self._send(200, {"connectors": connectors_status()})
+        elif path.startswith("/api/satellite/"):
+            parts = path.strip("/").split("/")
+            sid = parts[2] if len(parts) > 2 else ""
+            with LOCK:
+                sat = SATELLITE.get(sid)
+            if not sat:
+                self._send(404, {"error": "acquisition satellite inconnue"})
+                return
+            if len(parts) > 3 and parts[3] == "fusion":
+                # la fusion se declenche en POST ; GET renvoie la derniere
+                if sat.get("fusion"):
+                    self._send(200, sat["fusion"])
+                else:
+                    self._send(404, {"error": "fusion non encore calculee "
+                                             "(POST /api/satellite/<id>/fusion)"})
+            else:
+                self._send(200, satellite_payload(sat, include_data=True))
         elif path.startswith("/api/survey/"):
             parts = path.strip("/").split("/")
             sid = parts[2] if len(parts) > 2 else ""
@@ -251,6 +331,34 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_body()
             survey = create_survey(body)
             self._send(200, survey_payload(survey, include_data=True))
+        elif path == "/api/satellite":
+            body = self._read_body()
+            sat = create_satellite(body)
+            self._send(200, satellite_payload(sat, include_data=True))
+        elif len(parts) == 4 and parts[0] == "api" and parts[1] == "satellite" \
+                and parts[3] == "fusion":
+            sid = parts[2]
+            body = self._read_body()
+            survey_id = body.get("survey_id") if isinstance(body, dict) else None
+            with LOCK:
+                sat = SATELLITE.get(sid)
+                survey = SURVEYS.get(survey_id) if survey_id else None
+            if not sat:
+                self._send(404, {"error": "acquisition satellite inconnue"})
+                return
+            if not survey or not survey.get("detections"):
+                self._send(400, {"error": "prospection inconnue ou sans detection — "
+                                         "lancer d'abord une prospection + detection"})
+                return
+            top = int(body.get("top_zones", 5) or 5)
+            t0 = time.time()
+            result = fuse_data(survey, sat, top_zones=max(1, min(10, top)))
+            result["fusion_seconds"] = round(time.time() - t0, 3)
+            result["survey_id"] = survey_id
+            result["satellite_id"] = sid
+            with LOCK:
+                sat["fusion"] = result
+            self._send(200, result)
         elif len(parts) == 4 and parts[0] == "api" and parts[1] == "survey" \
                 and parts[3] == "detect":
             sid = parts[2]
