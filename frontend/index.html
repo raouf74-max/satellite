@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoDetect — Détection de vides et corps métalliques</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="logo">
+    <span class="radar">◉</span>
+    <h1>GeoDetect</h1>
+    <span class="tagline">Détection de vides &amp; corps métalliques sous le sol</span>
+  </div>
+  <div id="status" class="status">Prêt</div>
+</header>
+
+<main>
+  <aside id="panel">
+    <h2>Paramètres de prospection</h2>
+
+    <label>Type de sol
+      <select id="soil"></select>
+    </label>
+
+    <div class="grid2">
+      <label>Largeur site (m)
+        <input id="width" type="number" min="5" max="100" step="1" value="20">
+      </label>
+      <label>Profondeur (m)
+        <input id="depth" type="number" min="1" max="10" step="0.5" value="3">
+      </label>
+      <label>Longueur (m)
+        <input id="site_length" type="number" min="5" max="100" step="1" value="20">
+      </label>
+      <label>Objets enfouis
+        <input id="n_objects" type="number" min="1" max="20" step="1" value="6">
+      </label>
+    </div>
+
+    <label>Part de vides : <span id="void_ratio_val">50%</span>
+      <input id="void_ratio" type="range" min="0" max="100" value="50">
+    </label>
+
+    <label>Antenne GPR (MHz)
+      <select id="antenna_freq_mhz">
+        <option value="200">200 MHz — grande profondeur</option>
+        <option value="400" selected>400 MHz — polyvalent</option>
+        <option value="900">900 MHz — haute résolution</option>
+      </select>
+    </label>
+
+    <label>Bruit de mesure : <span id="noise_val">15%</span>
+      <input id="noise_level" type="range" min="0" max="60" value="15">
+    </label>
+
+    <label>Nappe phréatique
+      <input id="water_table" type="checkbox">
+    </label>
+
+    <label>Seuil de détection : <span id="thresh_val">0.90</span>
+      <input id="detection_threshold" type="range" min="40" max="140" value="90">
+    </label>
+
+    <div class="grid2">
+      <label>Graine (seed)
+        <input id="seed" type="number" value="42">
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn_survey" class="primary">1. Lancer la prospection</button>
+      <button id="btn_detect" disabled>2. Analyser &amp; détecter</button>
+    </div>
+
+    <div class="options">
+      <label><input id="show_truth" type="checkbox"> Afficher la vérité terrain</label>
+      <label><input id="show_dets" type="checkbox" checked> Afficher les détections</label>
+    </div>
+
+    <div id="summary" class="summary hidden"></div>
+
+    <div class="actions">
+      <a id="btn_csv" class="button hidden" href="#" download>📄 Rapport CSV</a>
+    </div>
+  </aside>
+
+  <section id="views">
+    <div class="tabs">
+      <button class="tab active" data-view="gpr">Radar GPR (profil)</button>
+      <button class="tab" data-view="mag">Carte magnétique (plan)</button>
+      <button class="tab" data-view="table">Détections</button>
+    </div>
+
+    <div id="view-gpr" class="view active">
+      <div class="canvas-wrap"><canvas id="gpr_canvas"></canvas></div>
+      <p class="hint">Radargramme (B-scan) : x horizontal, temps/profondeur vertical.
+      Hyperboles = réflecteurs. <span class="legend"><b class="c-void">○ vide</b>
+      <b class="c-metal">● métal</b> <b class="c-truth">┄ vérité terrain</b></span></p>
+    </div>
+
+    <div id="view-mag" class="view">
+      <div class="canvas-wrap"><canvas id="mag_canvas"></canvas></div>
+      <p class="hint">Anomalie du champ magnétique total (nT), vue en plan.
+      Pic dipolaire = corps métallique.</p>
+    </div>
+
+    <div id="view-table" class="view">
+      <table id="det_table">
+        <thead><tr>
+          <th>#</th><th>Type</th><th>X (m)</th><th>Y (m)</th>
+          <th>Profondeur (m)</th><th>Confiance</th><th>Méthodes</th><th>Anomalie</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer>
+  GeoDetect v1.0 — simulation GPR + magnétométrie, migration par diffraction,
+  fusion multi-méthodes. Données synthétiques à but pédagogique et de démonstration.
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>
