@@ -14,6 +14,13 @@ API REST :
   POST /api/satellite             -> couches satellite (lat, lon, rayon km)
   GET  /api/satellite/<id>        -> couches satellitaires d'une acquisition
   POST /api/satellite/<id>/fusion -> fusion avec une prospection locale
+  GET  /api/satellite/<id>/export -> export KML/GPX/CSV (query : format,
+                                     survey_id, tomo_id)
+  GET  /api/satellite/<id>/report.html -> rapport d'analyse imprimable
+  GET  /api/geo/convert?text=...  -> conversion decimal / DMS / UTM
+  GET  /api/profile?lat1&lon1&lat2&lon2 -> profil topographique reel
+  POST /api/tomography            -> tomographie du sous-sol (coupe 2D + cibles)
+  GET  /api/tomography/<id>       -> tomographie enregistree
 
 Sans dependance externe : http.server de la bibliotheque standard.
 """
@@ -24,6 +31,7 @@ import json
 import os
 import threading
 import time
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -33,6 +41,9 @@ from satellite import simulate_satellite, GRID_N
 from fusion import fuse as fuse_data
 from connectors import connectors_status
 import realdata
+import geo as geoconv
+import tomography as tomo_mod
+import exports
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
@@ -57,6 +68,7 @@ DEFAULT_PARAMS = {
 LOCK = threading.Lock()
 SURVEYS = {}   # id -> survey dict
 SATELLITE = {}  # id -> satellite acquisition dict
+TOMOGRAPHY = {}  # id -> tomographie du sous-sol
 
 
 def _sanitize_params(body):
@@ -299,7 +311,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.1"
+    server_version = "GeoDetect/1.3"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -336,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             self._send(200, {
                 "soil_types": {k: v["label"] for k, v in SOIL_TYPES.items()},
+                "tomo_soils": {k: v["label"] for k, v in tomo_mod.TOMO_SOILS.items()},
+                "target_types": {k: v["label"] for k, v in tomo_mod.TARGET_TYPES.items()},
                 "defaults": DEFAULT_PARAMS,
             })
         elif path == "/api/surveys":
@@ -362,6 +376,40 @@ class Handler(BaseHTTPRequestHandler):
                     if kk not in ("grid_m", "grid_mgal", "bbox")}
                 for k, v in res["parts"].items()}
             self._send(200, res)
+        elif path == "/api/geo/convert":
+            query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                         if "=" in p) if "?" in self.path else {}
+            text = urllib.parse.unquote(query.get("text", ""))
+            try:
+                self._send(200, geoconv.convert_input(text))
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+        elif path == "/api/profile":
+            query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                         if "=" in p) if "?" in self.path else {}
+            try:
+                lat1 = float(query.get("lat1"))
+                lon1 = float(query.get("lon1"))
+                lat2 = float(query.get("lat2"))
+                lon2 = float(query.get("lon2"))
+                n = int(query.get("n", 40))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "parametres lat1/lon1/lat2/lon2 invalides"})
+                return
+            try:
+                prof = realdata.fetch_elevation_profile(lat1, lon1, lat2, lon2, n=n)
+            except Exception as exc:
+                self._send(502, {"error": f"elevation indisponible : {exc}"})
+                return
+            self._send(200, prof)
+        elif path.startswith("/api/tomography/"):
+            sid = path.strip("/").split("/")[2]
+            with LOCK:
+                tomo = TOMOGRAPHY.get(sid)
+            if not tomo:
+                self._send(404, {"error": "tomographie inconnue"})
+                return
+            self._send(200, tomo_mod.tomo_payload(tomo, include_data=False))
         elif path.startswith("/api/satellite/"):
             parts = path.strip("/").split("/")
             sid = parts[2] if len(parts) > 2 else ""
@@ -369,6 +417,60 @@ class Handler(BaseHTTPRequestHandler):
                 sat = SATELLITE.get(sid)
             if not sat:
                 self._send(404, {"error": "acquisition satellite inconnue"})
+                return
+            if len(parts) > 3 and parts[3].startswith("export"):
+                query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                             if "=" in p) if "?" in self.path else {}
+                fmt = (query.get("format") or "csv").lower()
+                with LOCK:
+                    survey = SURVEYS.get(query.get("survey_id", "")) \
+                        if query.get("survey_id") else None
+                    tomo = TOMOGRAPHY.get(query.get("tomo_id", "")) \
+                        if query.get("tomo_id") else None
+                    fusion = sat.get("fusion")
+                try:
+                    if fmt == "kml":
+                        body = exports.build_kml(sat, survey, fusion, tomo,
+                                                 title=f"GeoDetect {sid}")
+                        ctype = "application/vnd.google-earth.kml+xml"
+                        fname = f"geodetect_{sid}.kml"
+                    elif fmt == "gpx":
+                        body = exports.build_gpx(sat, survey, fusion, tomo,
+                                                 title=f"GeoDetect {sid}")
+                        ctype = "application/gpx+xml"
+                        fname = f"geodetect_{sid}.gpx"
+                    else:
+                        body = exports.build_csv(sat, survey, fusion, tomo)
+                        ctype = "text/csv; charset=utf-8"
+                        fname = f"geodetect_{sid}.csv"
+                except Exception as exc:
+                    self._send(500, {"error": f"export impossible : {exc}"})
+                    return
+                payload = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition",
+                                 f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if len(parts) > 3 and parts[3] == "report.html":
+                query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                             if "=" in p) if "?" in self.path else {}
+                with LOCK:
+                    survey = SURVEYS.get(query.get("survey_id", "")) \
+                        if query.get("survey_id") else None
+                    tomo = TOMOGRAPHY.get(query.get("tomo_id", "")) \
+                        if query.get("tomo_id") else None
+                    fusion = sat.get("fusion")
+                html = exports.build_report_html(sat, survey, fusion, tomo)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                payload = html.encode("utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             if len(parts) > 3 and parts[3] == "fusion":
                 # la fusion se declenche en POST ; GET renvoie la derniere
@@ -454,6 +556,47 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 sat["fusion"] = result
             self._send(200, result)
+        elif path == "/api/geo/convert":
+            body = self._read_body()
+            text = (body.get("text") if isinstance(body, dict) else "") or ""
+            try:
+                self._send(200, geoconv.convert_input(str(text)))
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+        elif path == "/api/tomography":
+            body = self._read_body()
+            if not isinstance(body, dict):
+                body = {}
+            try:
+                lat = float(body.get("lat", 0.0))
+                lon = float(body.get("lon", 0.0))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "lat/lon invalides"})
+                return
+            length = body.get("length_m", 40.0)
+            depth = body.get("max_depth_m", 10.0)
+            soil = body.get("soil", "sable_humide")
+            freq = body.get("freq_mhz", 0) or 0
+            seed = body.get("seed")
+            axis = body.get("axis")
+            t0 = time.time()
+            try:
+                tomo = tomo_mod.build_tomography(
+                    lat, lon, length_m=float(length), max_depth_m=float(depth),
+                    soil=soil, freq_mhz=int(freq), seed=seed, axis=axis)
+            except Exception as exc:
+                self._send(500, {"error": f"tomographie impossible : {exc}"})
+                return
+            tomo["tomography_seconds"] = round(time.time() - t0, 3)
+            tid = uuid.uuid4().hex[:12]
+            tomo["id"] = tid
+            tomo["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with LOCK:
+                TOMOGRAPHY[tid] = tomo
+                if len(TOMOGRAPHY) > 30:
+                    oldest = min(TOMOGRAPHY, key=lambda s: TOMOGRAPHY[s]["created"])
+                    del TOMOGRAPHY[oldest]
+            self._send(200, tomo_mod.tomo_payload(tomo, include_data=True))
         elif len(parts) == 4 and parts[0] == "api" and parts[1] == "survey" \
                 and parts[3] == "detect":
             sid = parts[2]

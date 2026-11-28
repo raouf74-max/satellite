@@ -9,6 +9,9 @@ const state = {
   satellite: null,    // acquisition satellite {id, geo, layers...}
   fusion: null,       // resultat de fusion {detections, zones, summary}
   satLayer: "composite",
+  profile: null,      // profil topographique reel de l'axe
+  tomo: null,         // tomographie du sous-sol
+  measure: { mode: null, points: [] },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -45,6 +48,16 @@ async function init() {
     opt.textContent = label;
     if (key === cfg.defaults.soil) opt.selected = true;
     soilSel.appendChild(opt);
+  }
+  const tomoSoilSel = $("tomo_soil");
+  if (cfg.tomo_soils) {
+    for (const [key, label] of Object.entries(cfg.tomo_soils)) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = label;
+      if (key === "sable_humide") opt.selected = true;
+      tomoSoilSel.appendChild(opt);
+    }
   }
   bindRanges();
   bindTabs();
@@ -91,7 +104,382 @@ function bindActions() {
   $("btn_detect").addEventListener("click", runDetect);
   $("btn_satellite").addEventListener("click", acquireSatellite);
   $("btn_fusion").addEventListener("click", runFusion);
+  bindConverter();
+  bindMeasureTools();
+  bindSpectralFilter();
+  bindTomography();
   initLeaflet();
+}
+
+/* ------------------------------------------------------------------ */
+/* Convertisseur de coordonnees (decimal / DMS / UTM)                  */
+/* ------------------------------------------------------------------ */
+
+function bindConverter() {
+  $("btn_convert").addEventListener("click", async () => {
+    const text = $("coord_input").value.trim();
+    if (!text) return;
+    try {
+      const out = await api("/api/geo/convert", {
+        method: "POST", body: JSON.stringify({ text }),
+      });
+      $("lat").value = out.lat;
+      $("lon").value = out.lon;
+      updateStudyCircle();
+      if (mapState.ready) mapState.map.setView([out.lat, out.lon], 15);
+      refreshRealValues();
+      $("coord_out").innerHTML =
+        `<b>Decimal</b> ${out.decimal} &nbsp; <b>DMS</b> ${out.dms}<br>` +
+        `<b>UTM</b> ${out.utm.label} (bande ${out.utm.band}) — ` +
+        `détecté : ${out.source_format}`;
+      setStatus("Coordonnées converties et carte centrée");
+    } catch (err) {
+      $("coord_out").textContent = "❌ " + err.message;
+    }
+  });
+  $("coord_input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("btn_convert").click();
+  });
+  // affichage live des formats du point courant
+  const showCurrent = async () => {
+    const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+    if (isNaN(lat) || isNaN(lon)) return;
+    try {
+      const out = await api("/api/geo/convert", {
+        method: "POST", body: JSON.stringify({ text: `${lat}, ${lon}` }),
+      });
+      const el = $("coord_out");
+      if (!el.dataset.locked) {
+        el.innerHTML = `Point courant — <b>DMS</b> ${out.dms} &nbsp; ` +
+          `<b>UTM</b> ${out.utm.label}`;
+      }
+    } catch (_) {}
+  };
+  ["lat", "lon"].forEach((id) => $(id).addEventListener("change", showCurrent));
+  showCurrent();
+}
+
+/* ------------------------------------------------------------------ */
+/* Outils de mesure : axe de prospection + surface + profil            */
+/* ------------------------------------------------------------------ */
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * rad / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin((lon2 - lon1) * rad / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function polygonAreaM2(points) {
+  // projection locale equirectangulaire autour du premier point
+  if (points.length < 3) return 0;
+  const lat0 = points[0].lat, rad = Math.PI / 180;
+  const xy = points.map((p) => [
+    (p.lon - lat0 * 0) * 111320 * Math.cos(lat0 * rad),
+    (p.lat - lat0) * 111320,
+  ]);
+  let area = 0;
+  for (let i = 0; i < xy.length; i++) {
+    const [x1, y1] = xy[i], [x2, y2] = xy[(i + 1) % xy.length];
+    area += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(area) / 2;
+}
+
+function bindMeasureTools() {
+  const setMode = (mode) => {
+    state.measure.mode = state.measure.mode === mode ? null : mode;
+    state.measure.points = [];
+    $("btn_tool_axis").classList.toggle("active", state.measure.mode === "axis");
+    $("btn_tool_area").classList.toggle("active", state.measure.mode === "area");
+    if (!state.measure.mode) {
+      $("measure_info").classList.add("hidden");
+    } else {
+      $("measure_info").classList.remove("hidden");
+      $("measure_info").textContent = state.measure.mode === "axis"
+        ? "Axe : cliquez le point de départ puis le point d'arrivée sur la carte."
+        : "Surface : cliquez au moins 3 sommets, fermez avec le bouton ✕.";
+    }
+  };
+  $("btn_tool_axis").addEventListener("click", () => setMode("axis"));
+  $("btn_tool_area").addEventListener("click", () => setMode("area"));
+  $("btn_tool_clear").addEventListener("click", () => {
+    state.measure.mode = null;
+    state.measure.points = [];
+    $("btn_tool_axis").classList.remove("active");
+    $("btn_tool_area").classList.remove("active");
+    $("measure_info").classList.add("hidden");
+    if (mapState.measureLayer) mapState.measureLayer.clearLayers();
+    state.profile = null;
+    drawTopo();
+  });
+}
+
+function addMeasurePoint(latlng) {
+  const pts = state.measure.points;
+  pts.push({ lat: latlng.lat, lon: latlng.lng });
+  if (mapState.measureLayer) mapState.measureLayer.clearLayers();
+
+  let lineCoords = pts.map((p) => [p.lat, p.lon]);
+  let closed = false;
+  if (state.measure.mode === "area" && pts.length >= 3) closed = true;
+  if (closed) {
+    L.polygon(lineCoords, {
+      color: "#f59e0b", weight: 2, fillColor: "#f59e0b", fillOpacity: 0.12,
+    }).addTo(mapState.measureLayer);
+  } else if (lineCoords.length >= 2) {
+    L.polyline(lineCoords, { color: "#f59e0b", weight: 3, dashArray: "6 4" })
+      .addTo(mapState.measureLayer);
+  }
+  for (const p of pts) {
+    L.circleMarker([p.lat, p.lon], {
+      radius: 5, color: "#f59e0b", fillOpacity: 0.9,
+    }).addTo(mapState.measureLayer);
+  }
+
+  if (state.measure.mode === "axis" && pts.length >= 2) {
+    const d = haversineM(pts[0].lat, pts[0].lon, pts[1].lat, pts[1].lon);
+    $("measure_info").innerHTML =
+      `Axe de prospection : <b>${(d / 1000).toFixed(3)} km</b> (${Math.round(d)} m) — ` +
+      `profil d'élévation en cours…`;
+    fetchProfile(pts[0], pts[1]);
+    state.measure.mode = null;
+    $("btn_tool_axis").classList.remove("active");
+  } else if (state.measure.mode === "area" && pts.length >= 3) {
+    const a = polygonAreaM2(pts);
+    let perim = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const q = pts[(i + 1) % pts.length];
+      perim += haversineM(pts[i].lat, pts[i].lon, q.lat, q.lon);
+    }
+    $("measure_info").innerHTML =
+      `Surface : <b>${a < 10000 ? a.toFixed(0) + " m²" : (a / 10000).toFixed(3) + " ha"}</b> ` +
+      `— périmètre ${Math.round(perim)} m — ${pts.length} sommets (fermez avec ✕)`;
+  }
+}
+
+async function fetchProfile(p1, p2) {
+  try {
+    const prof = await api(
+      `/api/profile?lat1=${p1.lat}&lon1=${p1.lon}&lat2=${p2.lat}&lon2=${p2.lon}&n=40`);
+    state.profile = prof;
+    $("topo_hint").textContent = "Profil d'élévation réel — " +
+      `${(prof.distance_m / 1000).toFixed(2)} km, D+ ${prof.gain_m} m, D− ${prof.loss_m} m ` +
+      `(${prof.source})`;
+    drawTopo();
+    showTab("topo");
+  } catch (err) {
+    $("measure_info").textContent = "Profil indisponible : " + err.message;
+  }
+}
+
+function drawTopo() {
+  const canvas = $("topo_canvas");
+  const prof = state.profile;
+  if (!prof || !prof.points) {
+    drawEmpty(canvas, "Tracez un axe sur la carte (outil 📏 Axe) pour le profil d'élévation");
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#05070b"; ctx.fillRect(0, 0, W, H);
+  const mL = 46, mB = 26;
+  const pw = W - mL - 8, ph = H - mB - 8;
+  const pts = prof.points;
+  const dTot = prof.distance_m || 1;
+  const zMin = prof.min_m, zMax = prof.max_m, span = (zMax - zMin) || 1;
+
+  // aire du profil
+  ctx.beginPath();
+  ctx.moveTo(mL, 8 + ph);
+  for (const p of pts) {
+    const x = mL + (p.distance_m / dTot) * pw;
+    const y = 8 + (1 - (p.elevation_m - zMin) / span) * ph;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(mL + pw, 8 + ph);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, 8, 0, 8 + ph);
+  grad.addColorStop(0, "rgba(56,189,248,0.55)");
+  grad.addColorStop(1, "rgba(56,189,248,0.05)");
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  pts.forEach((p, k) => {
+    const x = mL + (p.distance_m / dTot) * pw;
+    const y = 8 + (1 - (p.elevation_m - zMin) / span) * ph;
+    k ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke(); ctx.lineWidth = 1;
+
+  ctx.fillStyle = "#7d8ca3"; ctx.font = "11px system-ui";
+  for (let k = 0; k <= 4; k++) {
+    const x = mL + (k / 4) * pw;
+    ctx.fillText(((k / 4) * dTot / 1000).toFixed(1) + " km", x - 14, H - 8);
+    const y = 8 + (k / 4) * ph;
+    ctx.fillText(Math.round(zMax - (k / 4) * span) + " m", 6, y + 4);
+  }
+  ctx.fillStyle = "#d7e2f0"; ctx.font = "12px system-ui";
+  ctx.fillText("Profil d'élévation réel — " + prof.source, mL, H - 8);
+}
+
+/* ------------------------------------------------------------------ */
+/* Filtres spectraux (fausses couleurs sur les tuiles)                 */
+/* ------------------------------------------------------------------ */
+
+const SPECTRAL_PRESETS = {
+  none: "",
+  ndvi: "hue-rotate(55deg) saturate(2.4) contrast(1.18) brightness(1.02)",
+  iron_oxide: "sepia(0.9) saturate(3.2) hue-rotate(-28deg) contrast(1.22)",
+  hydrothermal: "hue-rotate(-45deg) saturate(2.0) contrast(1.12)",
+  false_ir: "hue-rotate(130deg) saturate(1.8) contrast(1.1)",
+};
+
+function bindSpectralFilter() {
+  $("spectral_filter").addEventListener("change", (e) => {
+    if (!mapState.ready) return;
+    const pane = mapState.map.getPane("tilePane");
+    pane.style.filter = SPECTRAL_PRESETS[e.target.value] || "";
+    pane.style.transition = "filter 0.3s";
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Tomographie du sous-sol                                             */
+/* ------------------------------------------------------------------ */
+
+function bindTomography() {
+  $("tomo_depth").addEventListener("input", (e) => {
+    $("tomo_depth_val").textContent = e.target.value + " m";
+  });
+  $("btn_tomo").addEventListener("click", runTomography);
+}
+
+async function runTomography() {
+  try {
+    setStatus("Scanner le sous-sol…", true);
+    const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+    const body = {
+      lat, lon,
+      length_m: parseFloat($("tomo_length").value) || 40,
+      max_depth_m: parseFloat($("tomo_depth").value) || 10,
+      soil: $("tomo_soil").value,
+      freq_mhz: parseInt($("tomo_freq").value, 10) || 0,
+    };
+    if (state.measure.points.length >= 2) {
+      const [p1, p2] = state.measure.points;
+      body.axis = [p1.lat, p1.lon, p2.lat, p2.lon];
+      body.length_m = haversineM(p1.lat, p1.lon, p2.lat, p2.lon);
+    }
+    const tomo = await api("/api/tomography", {
+      method: "POST", body: JSON.stringify(body),
+    });
+    state.tomo = tomo;
+    $("tomo_hint").textContent =
+      `Sol ${tomo.soil_label} (epsilon_r ${tomo.soil_props.epsr}, ` +
+      `${tomo.soil_props.cond_ms_m} mS/m) — antenne ${tomo.freq_mhz} MHz ` +
+      `(pénétration GPR ${tomo.penetration.gpr_m} m, EMI ${tomo.penetration.emi_m} m, ` +
+      `gravimag ${tomo.penetration.gravmag_m} m) — axe : ${tomo.axis.source}`;
+    renderTomoTargets();
+    refreshMapOverlays();
+    drawTomography();
+    showTab("tomo");
+    updateExportLinks();
+    setStatus("Tomographie : " + tomo.targets.length + " cible(s) détectée(s)");
+  } catch (err) {
+    setStatus("Erreur : " + err.message);
+  }
+}
+
+function tomoColor(val) {
+  const a = Math.min(1, Math.abs(val));
+  if (val >= 0) {
+    return [Math.round(30 + 225 * a), Math.round(20 + 150 * a * a), Math.round(40 * (1 - a))];
+  }
+  return [Math.round(15 * (1 - a)), Math.round(40 + 100 * a), Math.round(130 + 125 * a)];
+}
+
+function drawTomography() {
+  const canvas = $("tomo_canvas");
+  const tomo = state.tomo;
+  if (!tomo || !tomo.section) {
+    drawEmpty(canvas, "Cliquez sur « Scanner le sous-sol » pour la coupe tomographique");
+    return;
+  }
+  const grid = tomo.section.composite;
+  const nx = tomo.grid.nx, nz = tomo.grid.nz;
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#05070b"; ctx.fillRect(0, 0, W, H);
+  const mL = 46, mB = 26;
+  const pw = W - mL - 8, ph = H - mB - 8;
+
+  let vmax = 1e-9;
+  for (const row of grid) for (const v of row) if (v > vmax) vmax = v;
+  const cw = pw / nx, ch = ph / nz;
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const [r, g, b] = tomoColor(grid[j][i] / vmax);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(mL + i * cw, 8 + j * ch, Math.ceil(cw), Math.ceil(ch));
+    }
+  }
+
+  // cibles
+  ctx.lineWidth = 2;
+  ctx.font = "bold 11px system-ui";
+  for (const t of tomo.targets) {
+    const px = mL + (t.x_m / tomo.length_m) * pw;
+    const py = 8 + (t.depth_m / tomo.max_depth_m) * ph;
+    ctx.strokeStyle = t.color;
+    ctx.beginPath();
+    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.nature_label.split(" ")[0], px - 10, py - 13);
+  }
+  ctx.lineWidth = 1;
+
+  // axes
+  ctx.fillStyle = "#7d8ca3"; ctx.font = "11px system-ui";
+  for (let k = 0; k <= 4; k++) {
+    const x = mL + (k / 4) * pw;
+    ctx.fillText(Math.round((k / 4) * tomo.length_m) + " m", x - 10, H - 8);
+    const y = 8 + (k / 4) * ph;
+    ctx.fillText(Math.round((k / 4) * tomo.max_depth_m * 10) / 10 + " m", 6, y + 4);
+  }
+  ctx.fillStyle = "#d7e2f0"; ctx.font = "12px system-ui";
+  ctx.fillText("Tomographie du sous-sol — " + tomo.soil_label +
+    " — profondeur " + tomo.max_depth_m + " m", mL, H - 8);
+}
+
+function renderTomoTargets() {
+  const el = $("tomo_targets");
+  const tomo = state.tomo;
+  if (!tomo || !tomo.targets.length) { el.innerHTML = ""; return; }
+  el.innerHTML = "<h2 style='font-size:14px;color:var(--accent);margin:8px 0'>"
+    + "Cibles enfouies (" + tomo.targets.length + ")</h2>"
+    + "<table><thead><tr><th>Nature probable</th><th>X sur axe</th><th>Profondeur</th>"
+    + "<th>Taille</th><th>Volume</th><th>Confiance</th><th>Conductivité</th>"
+    + "<th>Anomalie mag.</th></tr></thead><tbody>"
+    + tomo.targets.map((t) => `
+      <tr>
+        <td><span class="badge" style="border-color:${t.color};color:${t.color}">${t.nature_label}</span></td>
+        <td>${t.x_m} m</td>
+        <td>${t.depth_m} m</td>
+        <td>${t.size_m} m</td>
+        <td>${t.volume_m3} m³</td>
+        <td><span class="conf-bar"><span style="width:${t.confidence_pct}%"></span></span>${t.confidence_pct}%</td>
+        <td>${t.measured.conductivite_apparente_ms_m} mS/m</td>
+        <td>${t.measured.anomalie_mag_nt} nT</td>
+      </tr>`).join("")
+    + "</tbody></table>";
 }
 
 function collectParams() {
@@ -178,6 +566,8 @@ function redrawAll() {
   drawGPR();
   drawMag();
   drawSatellite();
+  drawTopo();
+  drawTomography();
   if (state.detections) renderTable();
 }
 
@@ -197,6 +587,8 @@ const mapState = {
   overlays: {},          // key -> L.imageOverlay
   detectionsLayer: null,
   zonesLayer: null,
+  measureLayer: null,
+  tomoLayer: null,
 };
 
 function initLeaflet() {
@@ -231,6 +623,10 @@ function initLeaflet() {
   }).addTo(map);
 
   map.on("click", (e) => {
+    if (state.measure.mode) {
+      addMeasurePoint(e.latlng);
+      return;
+    }
     $("lat").value = e.latlng.lat.toFixed(4);
     $("lon").value = e.latlng.lng.toFixed(4);
     updateStudyCircle();
@@ -239,6 +635,8 @@ function initLeaflet() {
 
   mapState.detectionsLayer = L.layerGroup().addTo(map);
   mapState.zonesLayer = L.layerGroup().addTo(map);
+  mapState.measureLayer = L.layerGroup().addTo(map);
+  mapState.tomoLayer = L.layerGroup().addTo(map);
   mapState.layerControl = L.control.layers(mapState.baseLayers, {
     "Détections locales": mapState.detectionsLayer,
     "Zones prometteuses": mapState.zonesLayer,
@@ -321,6 +719,19 @@ function refreshMapOverlays() {
     overlayDefs.push([key, layer.label, layer.data, !!diverging[key]]);
   }
 
+  const ms = sat.layers.multispectral;
+  if (ms.sub_layers) {
+    for (const [key, label] of [
+      ["ndvi", "NDVI (v\u00e9g\u00e9tation)"],
+      ["iron_oxide", "Oxydes de fer"],
+      ["hydrothermal_alteration", "Alt\u00e9ration hydrothermale"],
+    ]) {
+      if (ms.sub_layers[key]) {
+        overlayDefs.push(["sub_" + key, label, ms.sub_layers[key].data, false]);
+      }
+    }
+  }
+
   const overlayMap = {};
   for (const [key, label, grid, div] of overlayDefs) {
     const url = gridToDataUrl(grid, div);
@@ -331,6 +742,19 @@ function refreshMapOverlays() {
 
   mapState.detectionsLayer.clearLayers();
   mapState.zonesLayer.clearLayers();
+  mapState.tomoLayer.clearLayers();
+  if (state.tomo) {
+    for (const t of state.tomo.targets) {
+      if (!t.geo) continue;
+      L.circleMarker([t.geo.lat, t.geo.lon], {
+        radius: 8, color: t.color, weight: 2.5, fillColor: t.color,
+        fillOpacity: 0.25,
+      }).bindTooltip(
+        `${t.nature_label} — profondeur ${t.depth_m} m, ` +
+        `volume ${t.volume_m3} m³, confiance ${t.confidence_pct}%`
+      ).addTo(mapState.tomoLayer);
+    }
+  }
   if (state.fusion) {
     for (const d of state.fusion.detections) {
       const color = d.type === "metal" ? "#f87171" :
@@ -355,6 +779,8 @@ function refreshMapOverlays() {
     ...overlayMap,
     "Détections locales": mapState.detectionsLayer,
     "Zones prometteuses": mapState.zonesLayer,
+    "Cibles tomographie": mapState.tomoLayer,
+    "Mesures (axe/surface)": mapState.measureLayer,
   }, { collapsed: false }).addTo(map);
 }
 
@@ -450,6 +876,7 @@ async function acquireSatellite() {
       : "Couches simulées (données réelles indisponibles pour cette zone).";
     updateStudyCircle();
     refreshMapOverlays();
+    updateExportLinks();
     if (mapState.ready) mapState.map.fitBounds(getStudyBounds().bounds);
     showTab("sat");
     redrawAll();
@@ -476,6 +903,22 @@ async function runFusion() {
   } catch (err) {
     setStatus("Erreur : " + err.message);
   }
+}
+
+function updateExportLinks() {
+  const sat = state.satellite;
+  if (!sat) return;
+  const q = [];
+  if (state.survey) q.push("survey_id=" + state.survey.id);
+  if (state.tomo) q.push("tomo_id=" + state.tomo.id);
+  const qs = q.length ? "?" + q.join("&") : "";
+  const base = `/api/satellite/${sat.id}/export`;
+  $("btn_kml").href = base + "?format=kml" + (qs ? "&" + qs.slice(1) : "");
+  $("btn_gpx").href = base + "?format=gpx" + (qs ? "&" + qs.slice(1) : "");
+  $("btn_csv").href = base + "?format=csv" + (qs ? "&" + qs.slice(1) : "");
+  $("btn_report").href = `/api/satellite/${sat.id}/report.html${qs}`;
+  ["btn_kml", "btn_gpx", "btn_csv", "btn_report"].forEach((id) =>
+    $(id).classList.remove("hidden"));
 }
 
 function renderSatSummary() {
@@ -544,7 +987,13 @@ function drawSatellite() {
     grid = state.fusion.promise_grid;
     label = "Composite de promesse (fusion multi-capteurs)";
     unit = "score 0-1";
-  } else {
+  } else if (state.satLayer.startsWith("sub_") && sat.layers.multispectral.sub_layers) {
+    const sub = sat.layers.multispectral.sub_layers[state.satLayer.slice(4)];
+    if (sub) {
+      grid = sub.data; label = sub.label; unit = sub.unit;
+    }
+  }
+  if (!grid) {
     const layer = sat.layers[state.satLayer];
     grid = layer.data;
     label = layer.label;

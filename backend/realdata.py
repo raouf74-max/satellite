@@ -138,6 +138,65 @@ def _resample_to(grid, target_n):
 
 
 # --------------------------------------------------------------------------
+# Profil topographique reel (axe de prospection)
+# --------------------------------------------------------------------------
+
+def haversine_m(lat1, lon1, lat2, lon2):
+    """Distance geodesique (m) entre deux points (formule de haversine)."""
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = p2 - p1
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def fetch_elevation_profile(lat1, lon1, lat2, lon2, n=40, fetcher=_http_get_json):
+    """Profil d'elevation reel le long d'un axe (Open-Meteo, Copernicus DEM)."""
+    n = max(2, min(100, int(n)))
+    points = [(lat1 + (lat2 - lat1) * k / (n - 1),
+               lon1 + (lon2 - lon1) * k / (n - 1)) for k in range(n)]
+    elevations = []
+    chunk = 100
+    for k in range(0, len(points), chunk):
+        sub = points[k:k + chunk]
+        la_q = ",".join(f"{la:.5f}" for la, _ in sub)
+        lo_q = ",".join(f"{lo:.5f}" for _, lo in sub)
+        url = f"https://api.open-meteo.com/v1/elevation?latitude={la_q}&longitude={lo_q}"
+        data = fetcher(url)
+        values = data.get("elevation")
+        if not values or len(values) != len(sub):
+            raise ValueError("reponse elevation Open-Meteo inattendue")
+        elevations.extend(values)
+
+    cum = 0.0
+    out_points = []
+    gain = loss = 0.0
+    for k, ((la, lo), e) in enumerate(zip(points, elevations)):
+        if k > 0:
+            d = haversine_m(points[k - 1][0], points[k - 1][1], la, lo)
+            cum += d
+            de = e - elevations[k - 1]
+            if de > 0:
+                gain += de
+            else:
+                loss -= de
+        out_points.append({"lat": round(la, 6), "lon": round(lo, 6),
+                           "elevation_m": e, "distance_m": round(cum, 1)})
+    return {
+        "status": "ok",
+        "source": "Open-Meteo Elevation (Copernicus DEM GLO-90)",
+        "n": n,
+        "distance_m": round(cum, 1),
+        "gain_m": round(gain, 1),
+        "loss_m": round(loss, 1),
+        "min_m": round(min(elevations), 1),
+        "max_m": round(max(elevations), 1),
+        "points": out_points,
+    }
+
+
+# --------------------------------------------------------------------------
 # Anomalie de Bouguer reelle (a partir de l'elevation reelle)
 # --------------------------------------------------------------------------
 

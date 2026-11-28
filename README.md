@@ -3,9 +3,11 @@
 Plateforme web complète de prospection géophysique **et de télédétection par
 satellite** : radar géologique **GPR**, **magnétométrie** au sol, **4 couches
 satellitaires** (multispectral, thermique, magnétisme crustal, gravimétrie),
-**données réelles gratuites sans clé API** et **carte satellite interactive
-(Leaflet + Esri World Imagery)** avec fusion multi-capteurs et score de
-corrélation global.
+**tomographie du sous-sol** (GPR + EMI + inversion gravimag, 0.5–100 m),
+**données réelles gratuites sans clé API**, **carte satellite interactive
+(Leaflet + Esri World Imagery)** avec convertisseur de coordonnées, profil
+topographique réel, filtres spectraux et exports terrain (KML / GPX / CSV /
+rapport imprimable).
 
 > ⚠️ Les données sont **synthétiques** (simulation physique). La plateforme illustre
 > la chaîne complète : acquisition → traitement → détection → fusion → rapport.
@@ -69,11 +71,45 @@ corrélation global.
   d'environnement (`SENTINEL_HUB_CLIENT_ID`, `SENTINEL_HUB_CLIENT_SECRET`,
   `EARTHDATA_TOKEN`). État consultable sur `/api/satellite/connectors`.
 
+### Terrain et exploration souterraine (v1.3)
+- **Convertisseur intelligent de coordonnées** : saisie directe en décimal
+  (`36.7205`), DMS (`36°43'14.1"N 3°10'34.3"E`) ou **UTM** (`31N 621663 4064456`,
+  WGS84, formules de Snyder) avec conversion, affichage des trois formats et
+  centrage automatique de la carte. API : `POST /api/geo/convert`.
+- **Outils de mesure sur la carte** : axe de prospection (2 clics) avec
+  distance géodésique (haversine) et **profil d'élévation réel** en temps réel
+  (Open-Meteo / Copernicus DEM, 40 points, D+/D−) ; surface et périmètre
+  (3 clics et plus, projection locale équirectangulaire). API :
+  `GET /api/profile?lat1&lon1&lat2&lon2`.
+- **Tomographie du sous-sol (pénétration profonde)** : coupe verticale 2D
+  combinant **GPR** (réflexivité diélectrique), **induction électromagnétique**
+  (conductivité apparente) et **inversion gravimagnétique** (contraste de
+  densité + dipôle magnétique). Profondeur de scan **0.5 à 100 m**, 5 natures
+  de sol (sable sec/humide, sol humide, argile, roche calcaire) avec
+  permittivité, conductivité, atténuation et vitesse réalistes ; antenne
+  100–900 MHz (auto ou manuelle) et modèle de pénétration par méthode.
+  Les cibles sont extraites par segmentation puis **classées automatiquement** :
+  métal ferreux, métal non ferreux, cavité/vide, structure maçonnée/rocheuse,
+  nappe d'eau — avec profondeur, taille, **volume estimé** et **confiance (%)**
+  issue de la marge de classification, de la couverture méthodes et du rapport
+  signal/bruit. Les cibles sont géolocalisées le long de l'axe mesuré et
+  affichées sur la carte. API : `POST /api/tomography`.
+- **Filtres spectraux (fausses couleurs)** sur les tuiles satellite :
+  NDVI (végétation), oxydes de fer, altération hydrothermale, faux coloré IR ;
+  sous-couches NDVI / oxydes de fer / altération superposables en overlay.
+- **Exports terrain** : **KML** (Google Earth), **GPX** (GPS mobile) et
+  **CSV** (SIG/tableur) incluant zones prometteuses, détections géolocalisées,
+  axe de prospection et cibles de tomographie ; **rapport d'analyse complet
+  imprimable** (HTML → PDF via le bouton d'impression).
+  API : `GET /api/satellite/{id}/export?format=kml|gpx|csv&survey_id&tomo_id`,
+  `GET /api/satellite/{id}/report.html`.
+
 ### Interface
 - **Tableau de bord** : radargramme interactif, carte magnétique en plan,
-  vue satellite multi-couches (composite + 4 couches), vérité terrain activable,
+  vue satellite multi-couches (composite + 4 couches + sous-couches spectrales),
+  profil topographique, coupe tomographique, vérité terrain activable,
   table des détections avec niveaux de confiance et score satellite.
-- **Rapports** : JSON (API) et CSV téléchargeable.
+- **Rapports** : JSON (API), CSV, KML, GPX et rapport HTML imprimable.
 
 - **Simulation physique** : stratigraphie (5 types de sol), hyperboles de diffraction,
   coefficients de réflexion de Fresnel, ondelette de Ricker (200/400/900 MHz),
@@ -110,8 +146,14 @@ Puis ouvrir http://127.0.0.1:8000
    **3. Acquérir les couches satellite**.
 4. Cliquer **4. Fusionner multi-capteurs** : carte de promesse, zones
    prometteuses et score de corrélation global.
-5. Explorer les onglets *Radar GPR*, *Carte magnétique*, *Satellite & fusion*,
-   *Détections* ; télécharger le **rapport CSV**.
+5. Convertir des coordonnées (décimal / DMS / UTM) dans le panneau
+   **Convertisseur** ; mesurer un **axe** ou une **surface** sur la carte
+   (profil d'élévation réel affiché dans l'onglet *Topographie*) ; appliquer
+   des **filtres spectraux** ; scanner le sous-sol dans l'onglet
+   *Sous-sol (tomographie)*.
+6. Explorer les onglets *Radar GPR*, *Carte magnétique*, *Satellite & fusion*,
+   *Topographie*, *Sous-sol*, *Détections* ; exporter en
+   **KML / GPX / CSV** et imprimer le **rapport HTML/PDF**.
 
 ### Connecteurs API réelles (optionnel)
 
@@ -142,6 +184,12 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | POST | `/api/satellite` | couches satellite `{lat, lon, radius_km, seed?, use_real?}` |
 | GET  | `/api/satellite/{id}` | données des 4 couches |
 | POST | `/api/satellite/{id}/fusion` | fusion `{survey_id, top_zones?}` → score global, zones, détections géolocalisées |
+| GET  | `/api/satellite/{id}/export` | export `?format=kml\|gpx\|csv&survey_id&tomo_id` (Google Earth, GPS, SIG) |
+| GET  | `/api/satellite/{id}/report.html` | rapport d'analyse imprimable (PDF via impression) |
+| GET/POST | `/api/geo/convert` | conversion décimal / DMS / UTM (`{"text": "31N 621663 4064456"}`) |
+| GET  | `/api/profile` | profil d'élévation réel `?lat1&lon1&lat2&lon2&n` (Copernicus DEM) |
+| POST | `/api/tomography` | tomographie sous-sol `{lat, lon, length_m, max_depth_m, soil, freq_mhz, axis?}` |
+| GET  | `/api/tomography/{id}` | tomographie enregistrée (sans grille) |
 
 ## Tests
 
@@ -158,17 +206,24 @@ python3 -m unittest discover -s tests -v
 │   ├── detection.py    migration GPR, détection magnétique, fusion locale
 │   ├── satellite.py    4 couches satellitaires simulées par coordonnées
 │   ├── fusion.py       fusion multi-capteurs + score de corrélation
+│   ├── tomography.py   tomographie sous-sol (GPR + EMI + gravimag), sols,
+│   │                   pénétration, classification des cibles
+│   ├── geo.py          conversions décimal / DMS / UTM (WGS84, Snyder)
+│   ├── exports.py      KML / GPX / CSV + rapport HTML imprimable
 │   ├── realdata.py     données réelles ouvertes (Open-Meteo, NASA POWER,
-│   │                   Bouguer réel)
+│   │                   Bouguer réel, profil topographique)
 │   ├── wmm.py          modèle WMM-2025 local (coefficients NOAA officiels)
 │   └── connectors.py   connecteurs API réelles (Sentinel Hub, Earthdata,
 │                       Swarm, GRACE/GOCE)
 ├── frontend/
-│   ├── index.html      tableau de bord (GPS + carte interactive)
-│   ├── app.js          logique UI + rendu canvas
+│   ├── index.html      tableau de bord (GPS, carte, convertisseur, onglets)
+│   ├── app.js          logique UI + rendu canvas (carte, profil, tomographie)
 │   └── style.css
 └── tests/
     ├── test_geodetect.py
     ├── test_satellite.py
-    └── test_realdata.py
+    ├── test_realdata.py
+    ├── test_geo.py
+    ├── test_tomography.py
+    └── test_exports.py
 ```

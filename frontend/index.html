@@ -77,8 +77,21 @@
 
     <h2>📍 Zone d'étude satellite</h2>
 
+    <div class="map-toolbar">
+      <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
+      <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
+      <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
+      <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
+        <option value="none">Couleurs naturelles</option>
+        <option value="ndvi">NDVI (végétation)</option>
+        <option value="iron_oxide">Oxydes de fer</option>
+        <option value="hydrothermal">Altération hydrothermale</option>
+        <option value="false_ir">Faux coloré IR</option>
+      </select>
+    </div>
+    <div id="measure_info" class="hint hidden"></div>
     <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
-    <p class="hint map-hint">Carte satellite : cliquez pour sélectionner le point d'étude</p>
+    <p class="hint map-hint">Carte satellite : cliquez pour sélectionner le point d'étude (outils Axe/Surface au-dessus)</p>
 
     <div id="real_values" class="real-panel hidden">
       <h3>Valeurs mesurées</h3>
@@ -97,6 +110,15 @@
       </label>
     </div>
 
+    <div class="converter">
+      <h3>⎈ Convertisseur de coordonnées</h3>
+      <div class="conv-row">
+        <input id="coord_input" type="text" placeholder="36.7205 · 36°43'14.1&quot;N 3°10'34.3&quot;E · 31N 621663 4064456">
+        <button id="btn_convert">Convertir</button>
+      </div>
+      <div id="coord_out" class="hint"></div>
+    </div>
+
     <div class="actions">
       <button id="btn_satellite" class="primary">3. Acquérir les couches satellite</button>
       <button id="btn_fusion" disabled>4. Fusionner multi-capteurs</button>
@@ -111,8 +133,11 @@
 
     <div id="summary" class="summary hidden"></div>
 
-    <div class="actions">
-      <a id="btn_csv" class="button hidden" href="#" download>📄 Rapport CSV</a>
+    <div class="actions export-actions">
+      <a id="btn_csv" class="button hidden" href="#" download>📄 CSV</a>
+      <a id="btn_kml" class="button hidden" href="#" download>🌍 Google Earth (KML)</a>
+      <a id="btn_gpx" class="button hidden" href="#" download>📱 GPS (GPX)</a>
+      <a id="btn_report" class="button hidden" href="#" target="_blank">📋 Rapport HTML/PDF</a>
     </div>
   </aside>
 
@@ -121,6 +146,8 @@
       <button class="tab active" data-view="gpr">Radar GPR (profil)</button>
       <button class="tab" data-view="mag">Carte magnétique (plan)</button>
       <button class="tab" data-view="sat">Satellite &amp; fusion</button>
+      <button class="tab" data-view="topo">Topographie</button>
+      <button class="tab" data-view="tomo">Sous-sol (tomographie)</button>
       <button class="tab" data-view="table">Détections</button>
     </div>
 
@@ -154,6 +181,40 @@
       <div id="zones_list"></div>
     </div>
 
+    <div id="view-topo" class="view">
+      <div class="canvas-wrap"><canvas id="topo_canvas"></canvas></div>
+      <p class="hint" id="topo_hint">Tracez un axe avec l'outil « 📏 Axe » sur la carte
+      (panneau de gauche) pour afficher le profil d'élévation réel (Copernicus DEM).</p>
+    </div>
+
+    <div id="view-tomo" class="view">
+      <div class="tomo-controls">
+        <label>Sol
+          <select id="tomo_soil"></select>
+        </label>
+        <label>Antenne GPR
+          <select id="tomo_freq">
+            <option value="0">Auto</option>
+            <option value="100">100 MHz — grande profondeur</option>
+            <option value="200">200 MHz</option>
+            <option value="400">400 MHz</option>
+            <option value="900">900 MHz — haute résolution</option>
+          </select>
+        </label>
+        <label>Longueur axe (m)
+          <input id="tomo_length" type="number" min="5" max="500" step="5" value="40">
+        </label>
+        <label>Profondeur de scan : <span id="tomo_depth_val">10 m</span>
+          <input id="tomo_depth" type="range" min="0.5" max="100" step="0.5" value="10">
+        </label>
+        <button id="btn_tomo" class="primary">⚡ Scanner le sous-sol</button>
+      </div>
+      <div class="canvas-wrap"><canvas id="tomo_canvas"></canvas></div>
+      <p class="hint" id="tomo_hint">Coupe verticale combinant GPR + induction électromagnétique +
+      inversion gravimagnétique. L'axe mesuré sur la carte est utilisé si disponible.</p>
+      <div id="tomo_targets"></div>
+    </div>
+
     <div id="view-table" class="view">
       <table id="det_table">
         <thead><tr>
@@ -168,8 +229,8 @@
 </main>
 
 <footer>
-  GeoDetect v1.0 — simulation GPR + magnétométrie, migration par diffraction,
-  fusion multi-méthodes. Données synthétiques à but pédagogique et de démonstration.
+  GeoDetect v1.3 — GPR + magnétométrie + tomographie souterraine (GPR/EMI/gravimag),
+  carte Leaflet, données réelles sans clé API, profil topographique, exports KML/GPX/CSV.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
