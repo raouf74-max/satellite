@@ -91,7 +91,7 @@ function bindActions() {
   $("btn_detect").addEventListener("click", runDetect);
   $("btn_satellite").addEventListener("click", acquireSatellite);
   $("btn_fusion").addEventListener("click", runFusion);
-  bindGeoMap();
+  initLeaflet();
 }
 
 function collectParams() {
@@ -177,119 +177,247 @@ function showTab(name) {
 function redrawAll() {
   drawGPR();
   drawMag();
-  drawGeoMap();
   drawSatellite();
   if (state.detections) renderTable();
 }
 
 /* ------------------------------------------------------------------ */
-/* Zone GPS : carte du monde interactive                               */
+/* ------------------------------------------------------------------ */
+/* Zone GPS : carte satellite interactive (Leaflet + Esri World        */
+/* Imagery / OpenStreetMap) + overlays geophysiques                    */
 /* ------------------------------------------------------------------ */
 
-/* Contours tres simplifies des continents [lon, lat] (schema indicatif) */
-const WORLD = [
-  // Afrique
-  [[-17,15],[-10,31],[0,36],[10,37],[20,33],[32,31],[35,27],[43,12],[51,12],[43,0],[40,-5],[35,-20],[30,-28],[20,-35],[16,-29],[12,-18],[9,-1],[8,4],[-8,5],[-17,15]],
-  // Europe + Asie
-  [[-10,36],[0,44],[10,45],[20,40],[25,40],[30,45],[40,47],[50,45],[52,38],[48,30],[57,25],[67,24],[70,20],[77,8],[80,13],[88,21],[92,17],[98,8],[100,3],[103,1],[105,10],[109,13],[110,20],[117,23],[122,30],[122,37],[127,40],[130,43],[135,48],[141,53],[143,59],[155,60],[162,58],[170,60],[180,64],[180,70],[165,70],[150,71],[135,74],[110,76],[90,76],[75,73],[68,69],[58,70],[45,68],[35,66],[30,70],[25,71],[15,68],[10,63],[5,58],[0,51],[-5,50],[-10,43],[-10,36]],
-  // Amerique du Nord
-  [[-168,66],[-160,58],[-150,59],[-140,60],[-130,54],[-125,49],[-122,37],[-114,29],[-105,20],[-97,16],[-90,15],[-83,9],[-77,8],[-81,25],[-76,35],[-70,42],[-60,47],[-55,52],[-65,60],[-80,62],[-95,68],[-120,70],[-140,70],[-160,65],[-168,66]],
-  // Groenland
-  [[-45,60],[-25,70],[-20,76],[-35,82],[-55,80],[-55,68],[-45,60]],
-  // Amerique du Sud
-  [[-77,8],[-70,12],[-60,10],[-50,0],[-44,-2],[-35,-6],[-40,-20],[-48,-28],[-58,-34],[-65,-45],[-70,-54],[-74,-50],[-71,-38],[-70,-18],[-80,-5],[-77,8]],
-  // Australie
-  [[114,-22],[122,-18],[130,-12],[137,-12],[142,-11],[146,-18],[150,-25],[153,-30],[150,-37],[140,-38],[130,-32],[118,-35],[114,-22]],
-  // Antarctique (bande)
-  [[-180,-71],[-120,-73],[-60,-70],[0,-70],[60,-68],[120,-67],[180,-71],[180,-85],[-180,-85],[-180,-71]],
-];
+const mapState = {
+  ready: false,
+  map: null,
+  marker: null,
+  circle: null,
+  layerControl: null,
+  baseLayers: {},
+  overlays: {},          // key -> L.imageOverlay
+  detectionsLayer: null,
+  zonesLayer: null,
+};
 
-function bindGeoMap() {
-  const canvas = $("geo_map");
-  canvas.addEventListener("click", (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    const geo = pxToGeo(canvas, px, py);
-    if (!geo) return;
-    $("lat").value = geo.lat.toFixed(4);
-    $("lon").value = geo.lon.toFixed(4);
-    drawGeoMap();
+function initLeaflet() {
+  if (typeof L === "undefined" || mapState.ready) return;
+  const el = document.getElementById("leaflet_map");
+  const map = L.map(el, { worldCopyJump: true }).setView(
+    [parseFloat($("lat").value) || 45, parseFloat($("lon").value) || 2], 5);
+
+  const esri = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 19,
+      attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" });
+  const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+  esri.addTo(map);
+
+  mapState.map = map;
+  mapState.baseLayers = { "Satellite (Esri World Imagery)": esri,
+                          "Plan (OpenStreetMap)": osm };
+
+  mapState.marker = L.marker([45, 2], { draggable: true }).addTo(map);
+  mapState.marker.on("dragend", () => {
+    const p = mapState.marker.getLatLng();
+    $("lat").value = p.lat.toFixed(4);
+    $("lon").value = p.lng.toFixed(4);
+    updateStudyCircle();
+    refreshRealValues();
   });
-  ["lat", "lon"].forEach((id) =>
-    $(id).addEventListener("input", drawGeoMap));
+  mapState.circle = L.circle([45, 2], {
+    radius: (parseFloat($("radius_km").value) || 10) * 1000,
+    color: "#38bdf8", weight: 2, fillColor: "#38bdf8", fillOpacity: 0.08,
+  }).addTo(map);
+
+  map.on("click", (e) => {
+    $("lat").value = e.latlng.lat.toFixed(4);
+    $("lon").value = e.latlng.lng.toFixed(4);
+    updateStudyCircle();
+    refreshRealValues();
+  });
+
+  mapState.detectionsLayer = L.layerGroup().addTo(map);
+  mapState.zonesLayer = L.layerGroup().addTo(map);
+  mapState.layerControl = L.control.layers(mapState.baseLayers, {
+    "Détections locales": mapState.detectionsLayer,
+    "Zones prometteuses": mapState.zonesLayer,
+  }, { collapsed: false }).addTo(map);
+
+  ["lat", "lon", "radius_km"].forEach((id) =>
+    $(id).addEventListener("change", updateStudyCircle));
+
+  mapState.ready = true;
 }
 
-function pxToGeo(canvas, px, py) {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  return {
-    lon: (px / w) * 360 - 180,
-    lat: 90 - (py / h) * 180,
-  };
-}
-
-function geoToPx(canvas, lat, lon) {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  return {
-    x: ((lon + 180) / 360) * w,
-    y: ((90 - lat) / 180) * h,
-  };
-}
-
-function drawGeoMap() {
-  const canvas = $("geo_map");
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth || 268, H = canvas.clientHeight || 170;
-  canvas.width = W * dpr; canvas.height = H * dpr;
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#0a1a2f";
-  ctx.fillRect(0, 0, W, H);
-
-  // continents
-  ctx.fillStyle = "#1d3a2f";
-  ctx.strokeStyle = "#2e5a48";
-  ctx.lineWidth = 1;
-  for (const poly of WORLD) {
-    ctx.beginPath();
-    poly.forEach(([lon, lat], idx) => {
-      const p = geoToPx(canvas, lat, lon);
-      if (idx === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    });
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // graticule
-  ctx.strokeStyle = "rgba(125,140,163,0.25)";
-  ctx.lineWidth = 0.5;
-  for (let latStep = -60; latStep <= 60; latStep += 30) {
-    const p = geoToPx(canvas, latStep, 0);
-    ctx.beginPath(); ctx.moveTo(0, p.y); ctx.lineTo(W, p.y); ctx.stroke();
-  }
-  for (let lonStep = -150; lonStep <= 150; lonStep += 30) {
-    const p = geoToPx(canvas, 0, lonStep);
-    ctx.beginPath(); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, H); ctx.stroke();
-  }
-
-  // marqueur du point selectionne
+function updateStudyCircle() {
+  if (!mapState.ready) return;
   const lat = parseFloat($("lat").value) || 0;
   const lon = parseFloat($("lon").value) || 0;
-  const p = geoToPx(canvas, lat, lon);
-  ctx.strokeStyle = "#38bdf8";
-  ctx.fillStyle = "rgba(56,189,248,0.35)";
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  // rayon approximatif (cercle projetee)
+  const rKm = Math.max(0.5, parseFloat($("radius_km").value) || 10);
+  mapState.marker.setLatLng([lat, lon]);
+  mapState.circle.setLatLng([lat, lon]).setRadius(rKm * 1000);
+}
+
+function getStudyBounds() {
+  const lat = parseFloat($("lat").value) || 0;
+  const lon = parseFloat($("lon").value) || 0;
+  const rKm = Math.max(0.5, parseFloat($("radius_km").value) || 10);
+  const dLat = rKm / 111.32;
+  const dLon = rKm / (111.32 * Math.max(0.05, Math.cos(lat * Math.PI / 180)));
+  return { lat, lon, rKm, bounds: [[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]] };
+}
+
+/* Rendu d'une grille vers une image PNG (overlay transparent) */
+function gridToDataUrl(grid, diverging) {
+  const n = grid.length;
+  const cv = document.createElement("canvas");
+  cv.width = n; cv.height = n;
+  const ctx = cv.getContext("2d");
+  const img = ctx.createImageData(n, n);
+  const flat = grid.flat();
+  let vmin, vmax;
+  if (diverging) {
+    const amax = Math.max(...flat.map(Math.abs), 1e-9);
+    vmin = -amax; vmax = amax;
+  } else {
+    vmin = Math.min(...flat); vmax = Math.max(...flat);
+  }
+  const span = vmax - vmin || 1;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const val = (grid[j][i] - vmin) / span * 2 - 1;
+      const [r, g, b] = satColor(val, diverging);
+      const k = (j * n + i) * 4;
+      img.data[k] = r; img.data[k + 1] = g; img.data[k + 2] = b;
+      img.data[k + 3] = 140;   // transparence pour l'overlay
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv.toDataURL();
+}
+
+/* Superpose les couches geophysiques et les detections sur la carte */
+function refreshMapOverlays() {
+  if (!mapState.ready || !state.satellite) return;
+  const sat = state.satellite;
+
+  for (const key of Object.keys(mapState.overlays)) {
+    mapState.map.removeLayer(mapState.overlays[key]);
+  }
+  mapState.overlays = {};
+
+  const b = sat.geo.bbox;
+  const bounds = [[b.lat_max, b.lon_min], [b.lat_min, b.lon_max]];
+  const overlayDefs = [];
+
+  if (state.fusion) {
+    overlayDefs.push(["composite", "Composite de promesse",
+      state.fusion.promise_grid, false]);
+  }
+  const diverging = { magnetic: true, thermal: true, gravity: true };
+  for (const key of ["multispectral", "thermal", "magnetic", "gravity"]) {
+    const layer = sat.layers[key];
+    overlayDefs.push([key, layer.label, layer.data, !!diverging[key]]);
+  }
+
+  const overlayMap = {};
+  for (const [key, label, grid, div] of overlayDefs) {
+    const url = gridToDataUrl(grid, div);
+    const ov = L.imageOverlay(url, bounds, { opacity: 0.55 });
+    mapState.overlays[key] = ov;
+    overlayMap[label] = ov;
+  }
+
+  mapState.detectionsLayer.clearLayers();
+  mapState.zonesLayer.clearLayers();
+  if (state.fusion) {
+    for (const d of state.fusion.detections) {
+      const color = d.type === "metal" ? "#f87171" :
+        d.type === "vide" ? "#fbbf24" : "#38bdf8";
+      L.circleMarker([d.geo.lat, d.geo.lon], {
+        radius: 7, color, weight: 2, fillOpacity: 0.25,
+      }).bindTooltip(
+        `${d.type_label || d.type} — z=${d.z_m} m` +
+        (d.satellite_score != null ? ` — sat ${d.satellite_score}/100` : "")
+      ).addTo(mapState.detectionsLayer);
+    }
+    for (const z of state.fusion.zones) {
+      L.circleMarker([z.lat, z.lon], {
+        radius: 11, color: "#4ade80", weight: 3, fillOpacity: 0.1,
+      }).bindTooltip(`Zone #${z.rank} — ${z.promise_score}/100`)
+        .addTo(mapState.zonesLayer);
+    }
+  }
+
+  mapState.map.removeControl(mapState.layerControl);
+  mapState.layerControl = L.control.layers(mapState.baseLayers, {
+    ...overlayMap,
+    "Détections locales": mapState.detectionsLayer,
+    "Zones prometteuses": mapState.zonesLayer,
+  }, { collapsed: false }).addTo(map);
+}
+
+/* ------------------------------------------------------------------ */
+/* Valeurs mesurees reelles (Open-Meteo, NASA POWER, WMM-2025)         */
+/* ------------------------------------------------------------------ */
+
+async function refreshRealValues() {
+  if (!mapState.ready) return;
+  const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
   const radiusKm = parseFloat($("radius_km").value) || 10;
-  const rDeg = radiusKm / 111.32;
-  const rp = geoToPx(canvas, lat + rDeg, lon);
-  ctx.beginPath();
-  ctx.ellipse(p.x, p.y, Math.abs(rp.y - p.y), Math.abs(rp.y - p.y), 0, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(56,189,248,0.5)";
-  ctx.stroke();
+  try {
+    const res = await api(`/api/real/all?lat=${lat}&lon=${lon}&radius_km=${radiusKm}`);
+    renderRealValues(res.parts || {}, res.errors || {}, res.status);
+  } catch (err) {
+    renderRealValues({}, { erreur: err.message }, "indisponible");
+  }
+}
+
+function renderRealValues(parts, errors, status) {
+  const bodies = [$("real_values_body"), $("real_values_sat_body")];
+  for (const body of bodies.filter(Boolean)) {
+    let html = "";
+    if (parts.geomag) {
+      const g = parts.geomag;
+      html += `<table>
+        <tr><td class="k">Champ magnétique total F</td><td class="v">${g.total_intensity_nt} nT</td></tr>
+        <tr><td class="k">Déclinaison D / Inclinaison I</td>
+            <td class="v">${g.declination_deg}° / ${g.inclination_deg}°</td></tr>
+        <tr><td class="k" colspan="2"><span class="src">${g.source}</span></td></tr>
+      </table>`;
+    } else if (errors.elevation || errors.thermal || status === "indisponible") {
+      html += `<p class="src">Données indisponibles : ${Object.values(errors)[0] || "réseau"}</p>`;
+    }
+    if (parts.thermal) {
+      const t = parts.thermal;
+      html += `<table>
+        <tr><td class="k">Température du sol (moy. ${t.period_days || "—"} j)</td>
+            <td class="v">${t.mean_c} °C</td></tr>
+        <tr><td class="k">Min / Max</td><td class="v">${t.min_c} / ${t.max_c} °C</td></tr>
+        <tr><td class="k" colspan="2"><span class="src">${t.source}</span></td></tr>
+      </table>`;
+    }
+    if (parts.elevation) {
+      const e = parts.elevation;
+      html += `<table>
+        <tr><td class="k">Élévation réelle (min / moy / max)</td>
+            <td class="v">${e.min_m} / ${e.mean_m} / ${e.max_m} m</td></tr>
+        <tr><td class="k" colspan="2"><span class="src">${e.source}</span></td></tr>
+      </table>`;
+    }
+    if (parts.bouguer) {
+      const b = parts.bouguer;
+      html += `<table>
+        <tr><td class="k">Anomalie de Bouguer (moy. / min / max)</td>
+            <td class="v">${b.mean_mgal} / ${b.min_mgal} / ${b.max_mgal} mGal</td></tr>
+        <tr><td class="k" colspan="2"><span class="src">${b.method}</span></td></tr>
+      </table>`;
+    }
+    if (!html) html = "<p class='src'>Aucune valeur pour l'instant.</p>";
+    body.innerHTML = html;
+    body.parentElement.classList.remove("hidden");
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -310,8 +438,19 @@ async function acquireSatellite() {
     state.satellite = sat;
     state.fusion = null;
     $("btn_fusion").disabled = !state.detections;
-    setStatus("Couches satellite acquises (" + sat.geo.lat + "°, " +
-      sat.geo.lon + "°, r=" + sat.geo.radius_km + " km)");
+    setStatus("Couches acquises (" + sat.geo.lat + "°, " + sat.geo.lon +
+      "°) — source : " + (sat.source === "satellite+reel" ?
+      "simulation + données réelles" : "simulation"));
+    renderRealValues(sat.real_parts || {},
+      (sat.real && sat.real.details) || {}, sat.real ? sat.real.status : "simulation");
+    const realOn = sat.source === "satellite+reel";
+    $("sat_hint").textContent = realOn
+      ? "Gravimétrie = anomalie de Bouguer réelle (élévation Copernicus DEM) ; " +
+        "thermique et magnétisme enrichis de mesures réelles (ERA5, WMM-2025)."
+      : "Couches simulées (données réelles indisponibles pour cette zone).";
+    updateStudyCircle();
+    refreshMapOverlays();
+    if (mapState.ready) mapState.map.fitBounds(getStudyBounds().bounds);
     showTab("sat");
     redrawAll();
   } catch (err) {
@@ -331,6 +470,7 @@ async function runFusion() {
     renderSatSummary();
     renderZones();
     renderTable();
+    refreshMapOverlays();
     setStatus("Fusion : score global " + out.summary.global_score + "/100");
     drawSatellite();
   } catch (err) {

@@ -29,9 +29,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from simulation import SOIL_TYPES, build_model, simulate_gpr, simulate_magnetic
 from detection import run_detection
-from satellite import simulate_satellite
+from satellite import simulate_satellite, GRID_N
 from fusion import fuse as fuse_data
 from connectors import connectors_status
+import realdata
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
@@ -166,6 +167,68 @@ def report_csv(survey):
     return buf.getvalue()
 
 
+def _apply_real_data(sat, real):
+    """Enrichit les couches satellite avec les donnees reelles disponibles :
+    gravimetrie remplacee par l'anomalie de Bouguer reelle (elevation
+    Copernicus), thermique renseignee par la temperature du sol ERA5,
+    magnetisme complete par le champ principal WMM-2025."""
+    sat["real"] = {k: v for k, v in real.items() if k != "parts"}
+    sat["real_parts"] = {}
+    parts = real.get("parts") or {}
+    if real.get("errors"):
+        sat["real"]["details"] = real["errors"]
+
+    if "bouguer" in parts and "elevation" in parts:
+        boug = parts["bouguer"]
+        elev = parts["elevation"]
+        layer = sat["layers"]["gravity"]
+        layer["data"] = realdata._resample_to(boug["grid_mgal"], sat["n"])
+        layer["stats"] = _layer_stats(layer["data"])
+        layer["real_data"] = True
+        layer["real_method"] = boug["method"]
+        sat["real_parts"]["bouguer"] = {
+            "mean_mgal": boug["mean_mgal"], "min_mgal": boug["min_mgal"],
+            "max_mgal": boug["max_mgal"], "unit": boug["unit"],
+            "method": boug["method"]}
+        sat["real_parts"]["elevation"] = {
+            "min_m": elev["min_m"], "mean_m": elev["mean_m"],
+            "max_m": elev["max_m"], "source": elev["source"],
+            "grid_m": elev["grid_m"], "bbox": elev["bbox"], "n": elev["n"]}
+
+    if "thermal" in parts:
+        th = parts["thermal"]
+        layer = sat["layers"]["thermal"]
+        layer["real_data"] = True
+        layer["real_mean_c"] = th["mean_c"]
+        layer["real_amplitude_c"] = th["amplitude_c"]
+        layer["real_source"] = th["source"]
+        sat["real_parts"]["thermal"] = {
+            "mean_c": th["mean_c"], "min_c": th["min_c"], "max_c": th["max_c"],
+            "amplitude_c": th["amplitude_c"], "source": th["source"]}
+
+    if "geomag" in parts:
+        mag = parts["geomag"]
+        layer = sat["layers"]["magnetic"]
+        layer["real_data"] = True
+        layer["real_field"] = mag
+        sat["real_parts"]["geomag"] = {
+            "total_intensity_nt": mag["total_intensity_nt"],
+            "declination_deg": mag["declination_deg"],
+            "inclination_deg": mag["inclination_deg"],
+            "source": mag["source"]}
+
+    if "elevation" in parts:
+        sat["real_parts"].setdefault("elevation", {})
+
+
+def _layer_stats(grid):
+    flat = sorted(v for row in grid for v in row)
+    n = len(flat)
+    return {"min": round(flat[0], 4), "p02": round(flat[int(0.02 * n)], 4),
+            "p50": round(flat[n // 2], 4), "p98": round(flat[int(0.98 * n)], 4),
+            "max": round(flat[-1], 4)}
+
+
 def create_satellite(body):
     lat = body.get("lat", 0.0)
     lon = body.get("lon", 0.0)
@@ -176,14 +239,24 @@ def create_satellite(body):
             seed = int(seed) & 0x7FFFFFFF
         except (TypeError, ValueError):
             seed = None
+    use_real = bool(body.get("use_real", True))
     t0 = time.time()
     sat = simulate_satellite(lat, lon, radius_km, seed=seed)
+    real = None
+    if use_real:
+        try:
+            real = realdata.fetch_all(lat, lon, radius_km)
+            _apply_real_data(sat, real)
+        except Exception as exc:
+            sat["real"] = {"status": "indisponible",
+                           "details": {"erreur": f"{type(exc).__name__}: {exc}"}}
+            sat["real_parts"] = {}
     elapsed = round(time.time() - t0, 3)
     sid = uuid.uuid4().hex[:12]
     sat["id"] = sid
     sat["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
     sat["sim_seconds"] = elapsed
-    sat["source"] = "simulation"
+    sat["source"] = "satellite+reel" if sat.get("real_parts") else "simulation"
     with LOCK:
         SATELLITE[sid] = sat
         if len(SATELLITE) > 30:
@@ -200,11 +273,17 @@ def satellite_payload(sat, include_data=True):
         "sim_seconds": sat["sim_seconds"],
         "geo": sat["geo"],
         "n": sat["n"],
+        "real": sat.get("real"),
+        "real_parts": sat.get("real_parts"),
         "layers": {},
     }
     for key, layer in sat["layers"].items():
         entry = {k: layer[k] for k in
                  ("key", "label", "unit", "description", "sensor_hint", "bbox", "stats")}
+        for extra in ("real_data", "real_method", "real_mean_c",
+                      "real_amplitude_c", "real_source", "real_field"):
+            if extra in layer:
+                entry[extra] = layer[extra]
         if "sub_layers" in layer:
             entry["sub_layers"] = {
                 sk: {"label": sv["label"], "unit": sv["unit"], "stats": sv["stats"]}
@@ -267,6 +346,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"surveys": lst})
         elif path == "/api/satellite/connectors":
             self._send(200, {"connectors": connectors_status()})
+        elif path == "/api/real/all":
+            query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                         if "=" in p) if "?" in self.path else {}
+            try:
+                lat = float(query.get("lat", 0))
+                lon = float(query.get("lon", 0))
+                radius_km = max(0.5, min(500.0, float(query.get("radius_km", 10))))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "parametres lat/lon/radius_km invalides"})
+                return
+            res = realdata.fetch_all(lat, lon, radius_km)
+            res["parts"] = {
+                k: {kk: vv for kk, vv in v.items()
+                    if kk not in ("grid_m", "grid_mgal", "bbox")}
+                for k, v in res["parts"].items()}
+            self._send(200, res)
         elif path.startswith("/api/satellite/"):
             parts = path.strip("/").split("/")
             sid = parts[2] if len(parts) > 2 else ""

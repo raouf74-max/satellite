@@ -2,8 +2,10 @@
 
 Plateforme web complète de prospection géophysique **et de télédétection par
 satellite** : radar géologique **GPR**, **magnétométrie** au sol, **4 couches
-satellitaires** (multispectral, thermique, magnétisme crustal, gravimétrie) et
-**fusion multi-capteurs** avec score de corrélation global.
+satellitaires** (multispectral, thermique, magnétisme crustal, gravimétrie),
+**données réelles gratuites sans clé API** et **carte satellite interactive
+(Leaflet + Esri World Imagery)** avec fusion multi-capteurs et score de
+corrélation global.
 
 > ⚠️ Les données sont **synthétiques** (simulation physique). La plateforme illustre
 > la chaîne complète : acquisition → traitement → détection → fusion → rapport.
@@ -29,18 +31,35 @@ satellitaires** (multispectral, thermique, magnétisme crustal, gravimétrie) et
   « corps métallique confirmé » (confiance renforcée) ; un vide ne donne
   pas d'anomalie magnétique.
 
-### Télédétection satellite (v1.1)
-- **Zone d'étude GPS** : saisie manuelle (latitude, longitude, rayon en km)
-  ou sélection directe sur une carte du monde interactive (clic).
-- **4 couches satellitaires simulées par coordonnées** (déterministes) :
+### Télédétection satellite (v1.2)
+- **Carte satellite interactive** : Leaflet.js avec fond haute résolution
+  **Esri World Imagery** (+ OpenStreetMap en fond alternatif), zoom/déplacement,
+  clic pour placer la zone d'étude, marqueur déplaçable, cercle du rayon
+  synchronisé avec les champs Latitude/Longitude.
+- **Overlays géophysiques sur l'image satellite réelle** : chaque couche
+  (composite de promesse, multispectral, thermique, magnétique, gravimétrie)
+  est projetée en transparence sur la carte via un contrôle de couches Leaflet,
+  avec les détections locales (marqueurs colorés par type) et les zones
+  prometteuses.
+- **Données réelles gratuites, sans clé API** :
+  - *Élévation réelle* : Open-Meteo Elevation (Copernicus DEM GLO-90),
+  - *Anomalie de Bouguer réelle* : calculée à partir de l'élévation réelle
+    (air libre 0.3086 mGal/m − plaque 2.67 g/cm³ 0.1119 mGal/m + correction
+    de terrain approchée),
+  - *Température du sol mesurée* : Open-Meteo Archive (ERA5, 0–7 cm,
+    30 derniers jours) ; secours NASA POWER (climatologie TS),
+  - *Champ magnétique terrestre principal réel* : modèle **WMM-2025**
+    (coefficients officiels NOAA/NCEI intégrés, calcul local exact — D, I,
+    F, H, X, Y, Z), validé contre les valeurs de test officielles NOAA
+    (12 points, <0.02° et <1 nT).
+  Les valeurs mesurées s'affichent sous la carte et sous la vue satellite.
+- **4 couches satellitaires** (déterministes par coordonnées) :
   - *Multispectral / hyperspectral* : NDVI, oxydes de fer, altération hydrothermale
     + score d'anomalie spectrale (style Sentinel-2 / Landsat 9 / PRISMA),
-  - *Thermique IR* : température de surface de nuit + inertie thermique jour-nuit
-    (style Landsat TIRS / ECOSTRESS / ASTER),
-  - *Magnétisme crustal* : anomalies régionales du champ magnétique
-    (style ESA Swarm / CHAMP / MagSAT),
-  - *Gravimétrie* : anomalies de Bouguer — bassins, dômes, failles profondes
-    (style GRACE-FO / GOCE).
+  - *Thermique IR* : enrichie de la température du sol mesurée (ERA5),
+  - *Magnétisme crustal* : enrichi du champ principal WMM-2025 réel,
+  - *Gravimétrie* : **remplacée par l'anomalie de Bouguer réelle** dès que
+    l'élévation Copernicus est disponible.
 - **Tableau de bord de fusion (multi-layer overlay)** : carte de promesse
   (somme pondérée des couches normalisées), top 5 des zones prometteuses avec
   coordonnées GPS, superposition des détections locales projetées, et
@@ -119,7 +138,8 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/survey/{id}/report.csv` | rapport CSV |
 | GET  | `/api/surveys` | liste des prospections en mémoire |
 | GET  | `/api/satellite/connectors` | état des connecteurs API réelles |
-| POST | `/api/satellite` | couches satellite `{lat, lon, radius_km, seed?}` |
+| GET  | `/api/real/all?lat&lon&radius_km` | valeurs réelles : élévation, Bouguer, thermique ERA5, WMM-2025 |
+| POST | `/api/satellite` | couches satellite `{lat, lon, radius_km, seed?, use_real?}` |
 | GET  | `/api/satellite/{id}` | données des 4 couches |
 | POST | `/api/satellite/{id}/fusion` | fusion `{survey_id, top_zones?}` → score global, zones, détections géolocalisées |
 
@@ -138,6 +158,9 @@ python3 -m unittest discover -s tests -v
 │   ├── detection.py    migration GPR, détection magnétique, fusion locale
 │   ├── satellite.py    4 couches satellitaires simulées par coordonnées
 │   ├── fusion.py       fusion multi-capteurs + score de corrélation
+│   ├── realdata.py     données réelles ouvertes (Open-Meteo, NASA POWER,
+│   │                   Bouguer réel)
+│   ├── wmm.py          modèle WMM-2025 local (coefficients NOAA officiels)
 │   └── connectors.py   connecteurs API réelles (Sentinel Hub, Earthdata,
 │                       Swarm, GRACE/GOCE)
 ├── frontend/
@@ -146,5 +169,6 @@ python3 -m unittest discover -s tests -v
 │   └── style.css
 └── tests/
     ├── test_geodetect.py
-    └── test_satellite.py
+    ├── test_satellite.py
+    └── test_realdata.py
 ```

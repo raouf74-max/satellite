@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GeoDetect — Détection de vides et corps métalliques</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -76,8 +77,13 @@
 
     <h2>📍 Zone d'étude satellite</h2>
 
-    <canvas id="geo_map" title="Cliquez pour placer la zone d'étude"></canvas>
-    <p class="hint map-hint">Carte : cliquez pour sélectionner le point d'étude</p>
+    <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
+    <p class="hint map-hint">Carte satellite : cliquez pour sélectionner le point d'étude</p>
+
+    <div id="real_values" class="real-panel hidden">
+      <h3>Valeurs mesurées</h3>
+      <div id="real_values_body"></div>
+    </div>
 
     <div class="grid2">
       <label>Latitude (°)
@@ -140,7 +146,11 @@
         <button class="layer-tab" data-layer="gravity">Gravimétrie</button>
       </div>
       <div class="canvas-wrap"><canvas id="sat_canvas"></canvas></div>
-      <p class="hint" id="sat_hint">Acquérez les couches satellite (bouton 3) après avoir défini la zone GPS.</p>
+      <p class="hint" id="sat_hint">Acquérez les couches satellite (bouton 3) après avoir défini la zone GPS. Fond satellite interactif disponible dans le panneau de gauche.</p>
+      <div id="real_values_sat" class="real-panel hidden">
+        <h3>Valeurs mesurées (données réelles, sans clé API)</h3>
+        <div id="real_values_sat_body"></div>
+      </div>
       <div id="zones_list"></div>
     </div>
 
@@ -162,6 +172,7 @@
   fusion multi-méthodes. Données synthétiques à but pédagogique et de démonstration.
 </footer>
 
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

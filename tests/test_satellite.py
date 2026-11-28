@@ -153,7 +153,8 @@ class TestConnectors(unittest.TestCase):
 class TestServerSatellite(unittest.TestCase):
 
     def test_create_satellite_payload(self):
-        sat = create_satellite({"lat": 33.5, "lon": -7.6, "radius_km": 8})
+        sat = create_satellite({"lat": 33.5, "lon": -7.6, "radius_km": 8,
+                                "use_real": False})
         payload = satellite_payload(sat, include_data=True)
         self.assertEqual(payload["geo"]["lat"], 33.5)
         self.assertEqual(set(payload["layers"].keys()), set(LAYER_KEYS))
@@ -162,7 +163,7 @@ class TestServerSatellite(unittest.TestCase):
 
     def test_sanitize_seed(self):
         sat = create_satellite({"lat": 33.5, "lon": -7.6, "radius_km": 8,
-                                "seed": "42"})
+                                "seed": "42", "use_real": False})
         self.assertIsNotNone(sat["id"])
 
 
