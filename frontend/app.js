@@ -361,7 +361,7 @@ const SPECTRAL_PRESETS = {
 
 function bindSpectralFilter() {
   $("spectral_filter").addEventListener("change", (e) => {
-    if (!mapState.ready) return;
+    if (!window.map || !mapState.ready) return;
     const pane = mapState.map.getPane("tilePane");
     pane.style.filter = SPECTRAL_PRESETS[e.target.value] || "";
     pane.style.transition = "filter 0.3s";
@@ -690,6 +690,7 @@ function initLeaflet() {
   esri.addTo(map);
 
   mapState.map = map;
+  window.map = map;
   mapState.baseLayers = { "Satellite (Esri World Imagery)": esri,
                           "Plan (OpenStreetMap)": osm };
 
@@ -736,7 +737,7 @@ function initLeaflet() {
 }
 
 function updateStudyCircle() {
-  if (!mapState.ready) return;
+  if (!window.map || !mapState.ready) return;
   const lat = parseFloat($("lat").value) || 0;
   const lon = parseFloat($("lon").value) || 0;
   const rKm = Math.max(0.5, parseFloat($("radius_km").value) || 10);
@@ -752,7 +753,7 @@ function setSite(lat, lon, opts = {}) {
   $("lat").value = lat.toFixed(4);
   $("lon").value = lon.toFixed(4);
   updateStudyCircle();
-  if (mapState.ready) {
+  if (window.map && mapState.ready) {
     const zoom = opts.zoom || Math.max(10, mapState.map.getZoom());
     mapState.map.setView([lat, lon], zoom);
     const el = $("cursor_coords");
@@ -765,7 +766,7 @@ function setSite(lat, lon, opts = {}) {
 
 /* Vide le cache et les anciens resultats pour relancer les calculs reels */
 function clearResults() {
-  if (mapState.ready) {
+  if (window.map && mapState.ready) {
     for (const key of Object.keys(mapState.overlays)) {
       mapState.map.removeLayer(mapState.overlays[key]);
     }
@@ -853,7 +854,7 @@ function gridToDataUrl(grid, diverging) {
 
 /* Superpose les couches geophysiques et les detections sur la carte */
 function refreshMapOverlays() {
-  if (!mapState.ready || !state.satellite) return;
+  if (!window.map || !mapState.ready || !state.satellite) return;
   const sat = state.satellite;
 
   for (const key of Object.keys(mapState.overlays)) {
@@ -939,7 +940,7 @@ function refreshMapOverlays() {
     "Zones prometteuses": mapState.zonesLayer,
     "Cibles tomographie": mapState.tomoLayer,
     "Mesures (axe/surface)": mapState.measureLayer,
-  }, { collapsed: true }).addTo(map);
+  }, { collapsed: true }).addTo(mapState.map);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1052,7 +1053,7 @@ async function acquireSatellite() {
     updateStudyCircle();
     refreshMapOverlays();
     updateExportLinks();
-    if (mapState.ready) mapState.map.fitBounds(getStudyBounds().bounds);
+    if (window.map && mapState.ready) mapState.map.fitBounds(getStudyBounds().bounds);
     showTab("sat");
     redrawAll();
   } catch (err) {
@@ -2447,7 +2448,7 @@ function bindCommander() {
     const holder = $("map-holder");
     const fs = document.fullscreenElement === holder;
     holder.classList.toggle("is-fullscreen", fs);
-    if (mapState.ready) setTimeout(() => mapState.map.invalidateSize(), 120);
+    if (window.map && mapState.ready) setTimeout(() => mapState.map.invalidateSize(), 120);
   });
 }
 
