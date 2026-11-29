@@ -1,0 +1,2 @@
+# GeoDetect : backend 100% bibliotheque standard Python (aucune dependance).
+# Fichier present pour le deploiement Render.com.
