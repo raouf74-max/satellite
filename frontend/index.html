@@ -77,27 +77,6 @@
 
     <h2>📍 Zone d'étude satellite</h2>
 
-    <div class="map-toolbar">
-      <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
-      <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
-      <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
-      <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
-        <option value="none">Couleurs naturelles</option>
-        <option value="ndvi">NDVI (végétation)</option>
-        <option value="iron_oxide">Oxydes de fer</option>
-        <option value="hydrothermal">Altération hydrothermale</option>
-        <option value="false_ir">Faux coloré IR</option>
-      </select>
-    </div>
-    <div id="measure_info" class="hint hidden"></div>
-    <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
-    <p class="hint map-hint">Carte satellite : cliquez pour sélectionner le point d'étude (outils Axe/Surface au-dessus)</p>
-
-    <div id="real_values" class="real-panel hidden">
-      <h3>Valeurs mesurées</h3>
-      <div id="real_values_body"></div>
-    </div>
-
     <div class="grid2">
       <label>Latitude (°)
         <input id="lat" type="number" min="-89.9" max="89.9" step="0.0001" value="35.0">
@@ -143,15 +122,43 @@
 
   <section id="views">
     <div class="tabs">
-      <button class="tab active" data-view="gpr">Radar GPR (profil)</button>
+      <button class="tab active" data-view="map">🗺 Carte satellite</button>
+      <button class="tab" data-view="gpr">Radar GPR (profil)</button>
       <button class="tab" data-view="mag">Carte magnétique (plan)</button>
       <button class="tab" data-view="sat">Satellite &amp; fusion</button>
       <button class="tab" data-view="topo">Topographie</button>
       <button class="tab" data-view="tomo">Sous-sol (orbital)</button>
       <button class="tab" data-view="table">Détections</button>
+      <button class="tab" data-view="vip">★ VIP Orbital Intelligence</button>
     </div>
 
-    <div id="view-gpr" class="view active">
+    <div id="view-map" class="view active">
+      <div class="map-toolbar">
+        <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
+        <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
+        <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
+        <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
+          <option value="none">Couleurs naturelles</option>
+          <option value="ndvi">NDVI (végétation)</option>
+          <option value="iron_oxide">Oxydes de fer</option>
+          <option value="hydrothermal">Altération hydrothermale</option>
+          <option value="false_ir">Faux coloré IR</option>
+        </select>
+      </div>
+      <div id="map-holder">
+        <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
+        <div id="cursor_coords" class="cursor-coords">—</div>
+      </div>
+      <div id="measure_info" class="hint hidden"></div>
+      <p class="hint map-hint">Coordonnées GPS live sous le curseur ; cliquez pour placer la zone
+      d'étude (recentrage + recalcul automatique). Outils Axe/Surface et filtres spectraux au-dessus.</p>
+      <div id="real_values" class="real-panel hidden">
+        <h3>Valeurs mesurées</h3>
+        <div id="real_values_body"></div>
+      </div>
+    </div>
+
+    <div id="view-gpr" class="view">
       <div class="canvas-wrap"><canvas id="gpr_canvas"></canvas></div>
       <p class="hint">Radargramme (B-scan) : x horizontal, temps/profondeur vertical.
       Hyperboles = réflecteurs. <span class="legend"><b class="c-void">○ vide</b>
@@ -216,6 +223,28 @@
       <div id="tomo_targets"></div>
     </div>
 
+    <div id="view-vip" class="view">
+      <div class="vip-controls">
+        <label>Date AVANT
+          <input id="vip_date_before" type="date" value="2023-01-01">
+        </label>
+        <label>Date APRÈS
+          <input id="vip_date_after" type="date" value="2024-06-01">
+        </label>
+        <button id="btn_vip" class="primary">★ Comparer avant / après</button>
+      </div>
+      <div class="canvas-wrap"><canvas id="vip_canvas"></canvas></div>
+      <p class="hint">Déformation du sol type InSAR (mm) : bleu = soulèvement / apport,
+      rouge = affaissement / excavation. Zone analysée = rayon d'étude du point GPS.
+      Modélisation déterministe — chaîne Sentinel-1 réelle à connecter (COMET-LiCS / ASF).</p>
+      <div id="vip_zones"></div>
+      <div id="vip_advisor" class="vip-advisor hidden">
+        <h3>🤖 AI Geo-Advisor — diagnostic stratégique</h3>
+        <p id="vip_advisor_text"></p>
+        <ul id="vip_reco"></ul>
+      </div>
+    </div>
+
     <div id="view-table" class="view">
       <table id="det_table">
         <thead><tr>
@@ -230,9 +259,9 @@
 </main>
 
 <footer>
-  GeoDetect v1.5 — tomographie orbitale + modes de prospection ciblée
-  (coffres Fer/Cuivre, cavités/puits/silos), carte Leaflet, données réelles
-  sans clé API, profil topographique, exports KML/GPX/CSV, rapport imprimable.
+  GeoDetect v1.6 — carte satellite plein écran, modes de prospection ciblée,
+  tomographie orbitale, VIP avant/après (InSAR + AI Geo-Advisor), données
+  réelles sans clé API, exports KML/GPX/CSV et rapport imprimable.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

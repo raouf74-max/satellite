@@ -11,6 +11,7 @@ const state = {
   satLayer: "composite",
   profile: null,      // profil topographique reel de l'axe
   tomo: null,         // tomographie du sous-sol
+  vip: null,          // analyse VIP InSAR avant/apres
   measure: { mode: null, points: [] },
 };
 
@@ -103,10 +104,7 @@ function bindRanges() {
 function bindTabs() {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-      btn.classList.add("active");
-      $("view-" + btn.dataset.view).classList.add("active");
+      showTab(btn.dataset.view);
       redrawAll();
     });
   });
@@ -129,6 +127,7 @@ function bindActions() {
   bindMeasureTools();
   bindSpectralFilter();
   bindTomography();
+  bindVip();
   initLeaflet();
 }
 
@@ -144,11 +143,7 @@ function bindConverter() {
       const out = await api("/api/geo/convert", {
         method: "POST", body: JSON.stringify({ text }),
       });
-      $("lat").value = out.lat;
-      $("lon").value = out.lon;
-      updateStudyCircle();
-      if (mapState.ready) mapState.map.setView([out.lat, out.lon], 15);
-      refreshRealValues();
+      setSite(out.lat, out.lon, { zoom: 15 });
       $("coord_out").innerHTML =
         `<b>Decimal</b> ${out.decimal} &nbsp; <b>DMS</b> ${out.dms}<br>` +
         `<b>UTM</b> ${out.utm.label} (bande ${out.utm.band}) — ` +
@@ -599,6 +594,9 @@ function showTab(name) {
   document.querySelectorAll(".view").forEach((v) =>
     v.classList.remove("active"));
   $("view-" + name).classList.add("active");
+  if (name === "map" && mapState.ready) {
+    setTimeout(() => mapState.map.invalidateSize(), 60);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -655,10 +653,7 @@ function initLeaflet() {
   mapState.marker = L.marker([45, 2], { draggable: true }).addTo(map);
   mapState.marker.on("dragend", () => {
     const p = mapState.marker.getLatLng();
-    $("lat").value = p.lat.toFixed(4);
-    $("lon").value = p.lng.toFixed(4);
-    updateStudyCircle();
-    refreshRealValues();
+    setSite(p.lat, p.lng);
   });
   mapState.circle = L.circle([45, 2], {
     radius: (parseFloat($("radius_km").value) || 10) * 1000,
@@ -670,10 +665,13 @@ function initLeaflet() {
       addMeasurePoint(e.latlng);
       return;
     }
-    $("lat").value = e.latlng.lat.toFixed(4);
-    $("lon").value = e.latlng.lng.toFixed(4);
-    updateStudyCircle();
-    refreshRealValues();
+    setSite(e.latlng.lat, e.latlng.lng);
+  });
+
+  map.on("mousemove", (e) => {
+    const el = $("cursor_coords");
+    if (el) el.textContent = "Latitude " + e.latlng.lat.toFixed(5)
+      + "  |  Longitude " + e.latlng.lng.toFixed(5);
   });
 
   mapState.detectionsLayer = L.layerGroup().addTo(map);
@@ -683,10 +681,11 @@ function initLeaflet() {
   mapState.layerControl = L.control.layers(mapState.baseLayers, {
     "Détections locales": mapState.detectionsLayer,
     "Zones prometteuses": mapState.zonesLayer,
-  }, { collapsed: false }).addTo(map);
+  }, { collapsed: true }).addTo(map);
 
   ["lat", "lon", "radius_km"].forEach((id) =>
-    $(id).addEventListener("change", updateStudyCircle));
+    $(id).addEventListener("change", () =>
+      setSite(parseFloat($("lat").value), parseFloat($("lon").value))));
 
   mapState.ready = true;
 }
@@ -698,6 +697,67 @@ function updateStudyCircle() {
   const rKm = Math.max(0.5, parseFloat($("radius_km").value) || 10);
   mapState.marker.setLatLng([lat, lon]);
   mapState.circle.setLatLng([lat, lon]).setRadius(rKm * 1000);
+}
+
+/* Recentre la carte sur un nouveau site et reinitialise les resultats */
+function setSite(lat, lon, opts = {}) {
+  if (!isFinite(lat) || !isFinite(lon)) return;
+  lat = Math.max(-85, Math.min(85, lat));
+  lon = ((lon + 180) % 360 + 360) % 360 - 180;
+  $("lat").value = lat.toFixed(4);
+  $("lon").value = lon.toFixed(4);
+  updateStudyCircle();
+  if (mapState.ready) {
+    const zoom = opts.zoom || Math.max(10, mapState.map.getZoom());
+    mapState.map.setView([lat, lon], zoom);
+    const el = $("cursor_coords");
+    if (el) el.textContent = "Latitude " + lat.toFixed(5)
+      + "  |  Longitude " + lon.toFixed(5);
+  }
+  clearResults();
+  refreshRealValues();
+}
+
+/* Vide le cache et les anciens resultats pour relancer les calculs reels */
+function clearResults() {
+  if (mapState.ready) {
+    for (const key of Object.keys(mapState.overlays)) {
+      mapState.map.removeLayer(mapState.overlays[key]);
+    }
+    mapState.overlays = {};
+    [mapState.detectionsLayer, mapState.zonesLayer, mapState.measureLayer,
+     mapState.tomoLayer].forEach((g) => { if (g) g.clearLayers(); });
+    resetLayerControl();
+  }
+  state.satellite = null;
+  state.fusion = null;
+  state.detections = null;
+  state.summary = null;
+  state.tomo = null;
+  state.vip = null;
+  state.profile = null;
+  state.satLayer = "composite";
+  state.measure = { mode: null, points: [] };
+  ["btn_tool_axis", "btn_tool_area"].forEach((id) => $(id).classList.remove("active"));
+  $("sat_summary").classList.add("hidden");
+  $("zones_list").innerHTML = "";
+  $("tomo_targets").innerHTML = "";
+  $("det_table").querySelector("tbody").innerHTML = "";
+  $("measure_info").classList.add("hidden");
+  ["btn_kml", "btn_gpx", "btn_csv", "btn_report"].forEach((id) =>
+    $(id).classList.add("hidden"));
+  redrawAll();
+}
+
+function resetLayerControl() {
+  if (!mapState.ready) return;
+  mapState.map.removeControl(mapState.layerControl);
+  mapState.layerControl = L.control.layers(mapState.baseLayers, {
+    "D\u00e9tections locales": mapState.detectionsLayer,
+    "Zones prometteuses": mapState.zonesLayer,
+    "Cibles tomographie": mapState.tomoLayer,
+    "Mesures (axe/surface)": mapState.measureLayer,
+  }, { collapsed: true }).addTo(mapState.map);
 }
 
 function getStudyBounds() {
@@ -824,7 +884,7 @@ function refreshMapOverlays() {
     "Zones prometteuses": mapState.zonesLayer,
     "Cibles tomographie": mapState.tomoLayer,
     "Mesures (axe/surface)": mapState.measureLayer,
-  }, { collapsed: false }).addTo(map);
+  }, { collapsed: true }).addTo(map);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1416,6 +1476,156 @@ function drawEmpty(canvas, msg) {
   ctx.textAlign = "center";
   ctx.fillText(msg, W / 2, H / 2);
   ctx.textAlign = "start";
+}
+
+/* ------------------------------------------------------------------ */
+/* Mode VIP - Orbital Intelligence & machine a remonter le temps        */
+/* ------------------------------------------------------------------ */
+
+function bindVip() {
+  $("btn_vip").addEventListener("click", runVipCompare);
+}
+
+async function runVipCompare() {
+  const lat = parseFloat($("lat").value);
+  const lon = parseFloat($("lon").value);
+  if (isNaN(lat) || isNaN(lon)) {
+    setStatus("Erreur : coordonn\u00e9es GPS invalides");
+    return;
+  }
+  const dateBefore = $("vip_date_before").value;
+  const dateAfter = $("vip_date_after").value;
+  if (!dateBefore || !dateAfter) {
+    setStatus("Erreur : choisissez les deux dates \u00e0 comparer");
+    return;
+  }
+  try {
+    setStatus("Analyse InSAR avant / apr\u00e8s en cours\u2026", true);
+    const out = await api("/api/vip/compare", {
+      method: "POST",
+      body: JSON.stringify({
+        lat, lon,
+        date_before: dateBefore,
+        date_after: dateAfter,
+        radius_km: parseFloat($("radius_km").value) || 10,
+        seed: 42,
+      }),
+    });
+    state.vip = out;
+    drawDeformation();
+    renderVipZones();
+    showTab("vip");
+    setStatus("VIP : " + out.zones.length + " zone(s) de changement \u2014 risque "
+      + out.diagnostic.risk_level);
+  } catch (err) {
+    setStatus("Erreur : " + err.message);
+  }
+}
+
+/* bleu = soul\u00e8vement / apport (mm positifs), rouge = affaissement / excavation */
+function vipColor(val, amax) {
+  const a = Math.min(1, Math.abs(val) / (amax || 1));
+  if (val < 0) {
+    return [Math.round(90 + 165 * a), Math.round(30 + 40 * a), Math.round(30 + 20 * a)];
+  }
+  return [Math.round(30 * (1 - a)), Math.round(60 + 100 * a), Math.round(150 + 105 * a)];
+}
+
+function drawDeformation() {
+  const canvas = $("vip_canvas");
+  const vip = state.vip;
+  if (!vip || !vip.deformation_mm) {
+    drawEmpty(canvas, "Comparez deux dates (avant / apr\u00e8s) pour la d\u00e9formation InSAR");
+    return;
+  }
+  const grid = vip.deformation_mm;
+  const n = grid.length;
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#05070b"; ctx.fillRect(0, 0, W, H);
+  const mL = 46, mB = 26;
+  const pw = W - mL - 8, ph = H - mB - 8;
+  let amax = 1e-9;
+  for (const row of grid) for (const v of row) amax = Math.max(amax, Math.abs(v));
+  const cw = pw / n, ch = ph / n;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const [r, g, b] = vipColor(grid[j][i], amax);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(mL + i * cw, 8 + j * ch, Math.ceil(cw), Math.ceil(ch));
+    }
+  }
+  const spanM = vip.grid.span_km * 1000;
+  const mPerLon = 111320 * Math.max(0.05, Math.cos(vip.lat * Math.PI / 180));
+  for (const z of vip.zones) {
+    const px = mL + (((z.longitude - vip.lon) * mPerLon) + spanM / 2) / spanM * pw;
+    const py = 8 + (spanM / 2 - (z.latitude - vip.lat) * 111320) / spanM * ph;
+    ctx.strokeStyle = z.color; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(px, py, Math.max(5, (z.radius_m / spanM) * pw), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#7d8ca3"; ctx.font = "11px system-ui";
+  for (let k = 0; k <= 4; k++) {
+    const x = mL + (k / 4) * pw, y = 8 + (k / 4) * ph;
+    ctx.fillText((vip.grid.span_km * k / 4).toFixed(1) + " km", x - 12, H - 8);
+    ctx.fillText((vip.grid.span_km * (1 - k / 4)).toFixed(1) + " km", 6, y + 4);
+  }
+  ctx.fillStyle = "#d7e2f0"; ctx.font = "12px system-ui";
+  ctx.fillText("InSAR " + vip.date_before + " -> " + vip.date_after
+    + " (" + vip.days_elapsed + " j) \u2014 bleu = soul\u00e8vement / apport, "
+    + "rouge = affaissement / excavation", mL, H - 8);
+}
+
+function renderVipZones() {
+  const el = $("vip_zones");
+  const vip = state.vip;
+  if (!vip || !vip.zones.length) { el.innerHTML = ""; return; }
+  el.innerHTML = "<h2 style='font-size:14px;color:var(--accent);margin:8px 0'>"
+    + "Zones de changement (" + vip.zones.length + ")</h2>"
+    + "<table><thead><tr><th>Nature</th><th>Position</th><th>D\u00e9placement</th>"
+    + "<th>Rayon</th><th>Surface</th><th>Coh\u00e9rence</th><th>Confiance</th>"
+    + "<th>Description</th></tr></thead><tbody>"
+    + vip.zones.map((z) => `
+      <tr>
+        <td><span class="badge" style="border-color:${z.color};color:${z.color}">${z.type_label}</span></td>
+        <td>${z.latitude.toFixed(4)}, ${z.longitude.toFixed(4)}</td>
+        <td>${z.displacement_mm} mm</td>
+        <td>${z.radius_m} m</td>
+        <td>${z.area_m2} m\u00b2</td>
+        <td>${Math.round(z.coherence * 100)}%</td>
+        <td><span class="conf-bar"><span style="width:${z.confidence_pct}%"></span></span>${z.confidence_pct}%</td>
+        <td>${z.description}</td>
+      </tr>`).join("")
+    + "</tbody></table>";
+  renderVipAdvisor(vip.diagnostic);
+}
+
+let advisorTimer = null;
+function renderVipAdvisor(diag) {
+  const card = $("vip_advisor");
+  if (!card) return;
+  card.classList.remove("hidden");
+  const risk = diag.risk_level || "faible";
+  const chip = `<span class="vip-risk ${risk}">Risque ${risk}</span>`;
+  card.querySelector("h3").innerHTML =
+    "\u{1F916} AI Geo-Advisor \u2014 diagnostic strat\u00e9gique " + chip;
+  const textEl = $("vip_advisor_text");
+  if (advisorTimer) clearInterval(advisorTimer);
+  textEl.textContent = "";
+  let i = 0;
+  const full = diag.text || "";
+  advisorTimer = setInterval(() => {
+    i += 4;
+    textEl.textContent = full.slice(0, i);
+    if (i >= full.length) clearInterval(advisorTimer);
+  }, 12);
+  $("vip_reco").innerHTML = (diag.recommendations || [])
+    .map((r) => `<li>${r}</li>`).join("");
 }
 
 init();

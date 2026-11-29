@@ -161,6 +161,36 @@ rapport imprimable).
   API : `POST /api/orbital` accepte `"mode"` ; `/api/config` liste
   `prospection_modes`.
 
+### Interface et ergonomie (v1.6)
+- **Carte satellite plein format** : la carte Leaflet interactive est
+  déplacée dans le **grand espace central** (premier onglet
+  « Carte satellite », ~58 % de la hauteur d'écran) au lieu de la barre
+  latérale ; le sélecteur de couches est **replié en icône compacte** pour
+  ne plus masquer l'image.
+- **Coordonnées GPS en direct** sous le curseur de la souris (badge
+  Latitude/Longitude en haut à droite de la carte) et à chaque clic :
+  navigation et choix du point sans quitter l'application.
+- **Changement de lieu = reset automatique** : nouvelle saisie (décimal,
+  DMS, UTM), clic carte ou déplacement du marqueur → recentrage immédiat
+  avec marqueur + cercle du rayon, **vidage du cache et des anciens
+  résultats**, puis relance automatique des calculs réels (WMM-2025,
+  Open-Meteo thermique/élévation, Bouguer, couches satellitaires).
+
+### Mode VIP — Orbital Intelligence & Time Machine (v1.6)
+- **Onglet « ★ VIP Orbital Intelligence »** : comparaison de **deux dates
+  (avant / après)** sur le site — déformation du sol type InSAR en
+  millimètres, détection d'**excavations récentes**, remblais,
+  affaissements et instabilités, cartographie couleur
+  (bleu = soulèvement/apport, rouge = affaissement/excavation) avec
+  cercles géolocalisés, cohérence interférométrique et confiance par zone.
+- **AI Geo-Advisor** : diagnostic stratégique rédigé (moteur embarqué
+  à base de règles) — niveau de risque faible/modéré/élevé, résumé de
+  l'intervalle et 3 recommandations opérationnelles.
+- Note d'honnêteté : la chaîne est une **modélisation déterministe type
+  InSAR** ; la chaîne Sentinel-1 rîlle se connecte via COMET-LiCS / ASF
+  (connecteurs déjà prévus côté backend).
+  API : `POST /api/vip/compare`, `GET /api/vip/{id}`.
+
 ### Interface
 - **Tableau de bord** : radargramme interactif, carte magnétique en plan,
   vue satellite multi-couches (composite + 4 couches + sous-couches spectrales),
@@ -249,6 +279,8 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/tomography/{id}` | tomographie enregistrée (sans grille) |
 | POST | `/api/orbital` | tomographie ORBITALE `{lat, lon, length_m, max_depth_m (1–100), terrain, band (L/P), mode?, axis?}` |
 | GET  | `/api/orbital/{id}` | tomographie orbitale enregistrée (sans grille) |
+| POST | `/api/vip/compare` | VIP avant/après `{lat, lon, date_before, date_after, radius_km, seed?}` → déformation InSAR, zones, diagnostic |
+| GET  | `/api/vip/{id}` | analyse VIP enregistrée (sans grille) |
 
 ## Tests
 
@@ -270,6 +302,7 @@ python3 -m unittest discover -s tests -v
 │   ├── orbital.py      tomographie orbitale 100 % satellite (SAR L/P ALOS-2
 │                   PALSAR/NISAR/BIOMASS, thermique jour/nuit TIRS/ECOSTRESS,
 │                   gravimag GRACE-FO/GOCE/Swarm), atténuation par terrain
+├── vip.py          mode VIP : InSAR avant/après, excavations, AI Geo-Advisor
 ├── geo.py          conversions décimal / DMS / UTM (WGS84, Snyder)
 │   ├── exports.py      KML / GPX / CSV + rapport HTML imprimable
 │   ├── realdata.py     données réelles ouvertes (Open-Meteo, NASA POWER,
@@ -288,5 +321,6 @@ python3 -m unittest discover -s tests -v
     ├── test_geo.py
     ├── test_tomography.py
     ├── test_orbital.py
-    └── test_exports.py
+    ├── test_exports.py
+    └── test_vip.py
 ```

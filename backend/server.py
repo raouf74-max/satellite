@@ -24,6 +24,9 @@ API REST :
   POST /api/orbital               -> tomographie ORBITALE (SAR L/P, thermique,
                                      gravimag : aucun equipement au sol,
                                      mode de ciblage physique optional)
+  POST /api/vip/compare           -> VIP avant/apres : deformation InSAR,
+                                     excavations recentes, AI Geo-Advisor
+  GET  /api/vip/<id>              -> analyse VIP enregistree
   GET  /api/orbital/<id>          -> tomographie orbitale enregistree
 
 Sans dependance externe : http.server de la bibliotheque standard.
@@ -48,6 +51,7 @@ import realdata
 import geo as geoconv
 import orbital as orbital_mod
 import tomography as tomo_mod
+import vip as vip_mod
 import exports
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +79,7 @@ SURVEYS = {}   # id -> survey dict
 SATELLITE = {}  # id -> satellite acquisition dict
 TOMOGRAPHY = {}  # id -> tomographie du sous-sol
 ORBITAL = {}  # id -> tomographie orbitale
+VIP = {}  # id -> analyses avant/apres (InSAR + AI Geo-Advisor)
 
 
 def _sanitize_params(body):
@@ -317,7 +322,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.5"
+    server_version = "GeoDetect/1.6"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -421,6 +426,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": "tomographie inconnue"})
                 return
             self._send(200, tomo_mod.tomo_payload(tomo, include_data=False))
+        elif path.startswith("/api/vip/"):
+            sid = path.strip("/").split("/")[2]
+            with LOCK:
+                vip = VIP.get(sid)
+            if not vip:
+                self._send(404, {"error": "analyse VIP inconnue"})
+                return
+            self._send(200, vip_mod.vip_payload(vip, include_data=False))
         elif path.startswith("/api/orbital/"):
             sid = path.strip("/").split("/")[2]
             with LOCK:
@@ -656,6 +669,40 @@ class Handler(BaseHTTPRequestHandler):
                     oldest = min(ORBITAL, key=lambda s: ORBITAL[s]["created"])
                     del ORBITAL[oldest]
             self._send(200, orbital_mod.orbital_payload(orb, include_data=True))
+        elif path == "/api/vip/compare":
+            body = self._read_body()
+            if not isinstance(body, dict):
+                body = {}
+            try:
+                lat = float(body.get("lat", 0.0))
+                lon = float(body.get("lon", 0.0))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "lat/lon invalides"})
+                return
+            before = str(body.get("date_before", "")).strip()
+            after = str(body.get("date_after", "")).strip()
+            radius = body.get("radius_km", 10.0)
+            seed = body.get("seed")
+            t0 = time.time()
+            try:
+                vip = vip_mod.build_change_analysis(
+                    lat, lon, before, after, radius_km=float(radius), seed=seed)
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send(500, {"error": f"analyse VIP impossible : {exc}"})
+                return
+            vip["vip_seconds"] = round(time.time() - t0, 3)
+            vid = uuid.uuid4().hex[:12]
+            vip["id"] = vid
+            vip["created"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with LOCK:
+                VIP[vid] = vip
+                if len(VIP) > 30:
+                    oldest = min(VIP, key=lambda s: VIP[s]["created"])
+                    del VIP[oldest]
+            self._send(200, vip_mod.vip_payload(vip, include_data=True))
         elif len(parts) == 4 and parts[0] == "api" and parts[1] == "survey" \
                 and parts[3] == "detect":
             sid = parts[2]
