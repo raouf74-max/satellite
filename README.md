@@ -191,7 +191,43 @@ rapport imprimable).
   (connecteurs déjà prévus côté backend).
   API : `POST /api/vip/compare`, `GET /api/vip/{id}`.
 
+### AI Super-Resolution & Tactical Field Commander (v1.8)
+- **AI Super-Resolution 4x** (bouton « ✨ Activer Super-Résolution 4x ») :
+  pan-sharpening de la coupe orbitale — sur-échantillonnage bilinéaire
+  + masque flou (unsharp mask) + fusion des **gradients physiques**
+  (SAR, thermique jour/nuit, gravimag) et du **gradient d'élévation
+  réelle** (Copernicus DEM) comme canal panchromatique ; comparateur
+  **avant / après** avec curseur de balayage et gain de netteté mesuré.
+  API : `POST /api/commander/superres`.
+- **Fenêtre optimale de scan orbital** (bouton « 🧊 Fenêtre optimale ») :
+  analyse des **conditions physiques réelles** (humidité du sol 0–7 cm,
+  précipitations 72 h, prévisions 24 h, amplitude thermique jour/nuit,
+  Open-Meteo) → **Indice de Pénétrabilité Orbitale (0–100 %)**, verdict
+  (idéal / correct / médiocre / déconseillé) et **meilleur jour des
+  7 jours à venir** ; un sol sec et une forte amplitude thermique
+  maximisent la pénétration SAR (constante diélectrique basse).
+  API : `GET /api/commander/scan_window?lat&lon&terrain`.
+- **Grille tactique de vérification terrain** : pour chaque cible majeure,
+  **5 waypoints GPS** (centre exact + encadrement Nord/Sud/Est/Ouest à 5 m),
+  tracés sur la carte satellite (croix jaune + marqueurs W) et inclus
+  automatiquement dans les exports **KML (Google Earth) / GPX (GPS mobile) /
+  CSV**.
+- **Fiches d'alerte automatiques** : dès qu'une **cavité/vide** ou un
+  **objet métallique** est détecté (toute forme : régulière, circulaire,
+  irrégulière), une fiche d'alerte s'affiche (niveau élevé/moyen/
+  à confirmer) avec **recommandations techniques d'intervention**
+  (induction pulsée, rayons de sécurité, quadrillage EMI…).
+- **Rapport PDF avec images intégrées** (bouton « 📄 Exporter le
+  Rapport Complet (PDF avec Images) », jsPDF + html2canvas) : coordonnées
+  (décimal / DMS / UTM), date/heure, sources de données (Sentinel / NASA /
+  NOAA / Open-Meteo), fiche d'alerte, tableau des anomalies (nature,
+  morphologie, profondeur, dimensions, volume, confiance) et
+  recommandations, puis **pages images** : carte satellite avec marqueurs
+  + grille tactique, coupe tomographique 2D, **vue 3D du sous-sol** et
+  graphiques des signatures physiques, plus la table des waypoints.
+
 ### Connexion réelle Copernicus / Sentinel Hub (v1.7)
+
 - **Chargeur `.env` intégré** : au démarrage, `server.py` lit automatiquement
   un fichier `.env` à la racine du projet (s'il existe) contenant
   `SENTINEL_CLIENT_ID` et `SENTINEL_CLIENT_SECRET`, puis les variables
@@ -325,6 +361,8 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/orbital/{id}` | tomographie orbitale enregistrée (sans grille) |
 | POST | `/api/vip/compare` | VIP avant/après `{lat, lon, date_before, date_after, radius_km, seed?}` → déformation InSAR, zones, diagnostic |
 | GET  | `/api/vip/{id}` | analyse VIP enregistrée (sans grille) |
+| GET  | `/api/commander/scan_window` | fenêtre optimale de scan orbital (indice de pénétrabilité 0-100 %, Open-Meteo réel) |
+| POST | `/api/commander/superres` | AI Super-Resolution 4x d'une coupe orbitale (`{orb_id, factor?}`) |
 | GET  | `/api/sentinel/status` | état de la connexion Copernicus / Sentinel Hub |
 | POST | `/api/sentinel/config` | enregistre Client ID / Secret (`.env`) et active Sentinel-2 réel |
 
@@ -345,6 +383,8 @@ python3 -m unittest discover -s tests -v
 │   ├── fusion.py       fusion multi-capteurs + score de corrélation
 │   ├── tomography.py   tomographie sous-sol (GPR + EMI + gravimag), sols,
 │   │                   pénétration, classification des cibles
+│   ├── commander.py    AI Super-Resolution 4x, fenêtre de scan orbitale,
+│   │                   grille tactique 5 waypoints, fiches d'alerte
 │   ├── orbital.py      tomographie orbitale 100 % satellite (SAR L/P ALOS-2
 │                   PALSAR/NISAR/BIOMASS, thermique jour/nuit TIRS/ECOSTRESS,
 │                   gravimag GRACE-FO/GOCE/Swarm), atténuation par terrain
@@ -369,5 +409,6 @@ python3 -m unittest discover -s tests -v
     ├── test_orbital.py
     ├── test_exports.py
     ├── test_vip.py
-    └── test_sentinel.py
+    ├── test_sentinel.py
+    └── test_commander.py
 ```

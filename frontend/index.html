@@ -129,6 +129,7 @@
       <a id="btn_kml" class="button hidden" href="#" download>🌍 Google Earth (KML)</a>
       <a id="btn_gpx" class="button hidden" href="#" download>📱 GPS (GPX)</a>
       <a id="btn_report" class="button hidden" href="#" target="_blank">📋 Rapport HTML/PDF</a>
+      <button id="btn_pdf" class="button hidden" type="button">📄 Exporter le Rapport Complet (PDF avec Images)</button>
     </div>
   </aside>
 
@@ -201,12 +202,27 @@
           <input id="tomo_depth" type="range" min="1" max="100" step="1" value="10">
         </label>
         <button id="btn_tomo" class="primary">🛰️ Scan orbital</button>
+        <button id="btn_superres" class="tool-btn" disabled>✨ Activer Super-Résolution 4x</button>
+        <button id="btn_scanwin" class="tool-btn">🧊 Fenêtre optimale de scan</button>
       </div>
       <div class="canvas-wrap"><canvas id="tomo_canvas"></canvas></div>
       <p class="hint" id="tomo_hint">Coupe tomographique EXCLUSIVEMENT satellitaire : SAR basse
       fréquence (ALOS-2 PALSAR / NISAR / ESA BIOMASS) + inertie thermique jour/nuit
       (Landsat TIRS / ECOSTRESS) + inversion gravimagnétique (GRACE-FO / GOCE / Swarm).
       L'axe tracé sur la carte est utilisé si disponible — aucun équipement au sol.</p>
+      <div id="tomo_alert" class="alert-card hidden"></div>
+      <div id="scanwin" class="scanwin hidden"></div>
+      <div id="sr_compare" class="sr-compare hidden">
+        <h3>✨ AI Super-Resolution 4x — comparateur avant / après</h3>
+        <div class="sr-holder">
+          <canvas id="sr_canvas"></canvas>
+          <div id="sr_wipe_line" class="sr-wipe-line"></div>
+        </div>
+        <label class="sr-wipe-label">Avant ← → Après
+          <input id="sr_wipe" type="range" min="0" max="100" value="50">
+        </label>
+        <div id="sr_metrics" class="hint"></div>
+      </div>
       <div id="tomo_targets"></div>
     </div>
 
@@ -292,14 +308,16 @@
 </section>
 
 <footer>
-  GeoDetect v1.7 — connexion réelle Copernicus/Sentinel Hub (.env ou panneau
-  🔑), carte satellite pleine largeur en bas de page, visualisation 3D du sous-sol,
-  tomographie orbitale + modes de ciblage physique, VIP avant/après
-  (InSAR + AI Geo-Advisor), exports KML/GPX/CSV et rapport imprimable.
+  GeoDetect v1.8 — connexion réelle Copernicus/Sentinel Hub, carte satellite
+  pleine largeur, visualisation 3D, tomographie orbitale + modes de ciblage,
+  VIP avant/après (InSAR + AI Geo-Advisor), AI Super-Resolution 4x, fenêtre
+  optimale de scan orbital, grille tactique 5 waypoints, rapport PDF avec images.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -28,6 +28,11 @@ API REST :
                                      excavations recentes, AI Geo-Advisor
   GET  /api/vip/<id>              -> analyse VIP enregistree
   GET  /api/orbital/<id>          -> tomographie orbitale enregistree
+  GET  /api/commander/scan_window -> fenetre optimale de scan orbital
+                                     (indice de penetrabilite 0-100 %,
+                                     donnees reelles Open-Meteo)
+  POST /api/commander/superres    -> AI Super-Resolution 4x d'une coupe
+                                     orbitale (pan-sharpening + contours)
 
 Sans dependance externe : http.server de la bibliotheque standard.
 """
@@ -53,6 +58,7 @@ import geo as geoconv
 import orbital as orbital_mod
 import tomography as tomo_mod
 import vip as vip_mod
+import commander as commander_mod
 import exports
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -335,7 +341,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.7"
+    server_version = "GeoDetect/1.8"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -434,6 +440,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(502, {"error": f"elevation indisponible : {exc}"})
                 return
             self._send(200, prof)
+        elif path == "/api/commander/scan_window":
+            query = dict(p.split("=", 1) for p in self.path.split("?")[1].split("&")
+                         if "=" in p) if "?" in self.path else {}
+            try:
+                lat = float(query.get("lat", 0))
+                lon = float(query.get("lon", 0))
+            except (TypeError, ValueError):
+                self._send(400, {"error": "parametres lat/lon invalides"})
+                return
+            terrain = query.get("terrain", "sol_aride")
+            try:
+                res = commander_mod.scan_window(lat, lon, terrain=terrain)
+            except Exception as exc:
+                self._send(200, {"status": "indisponible",
+                                 "error": f"{type(exc).__name__}: {exc}",
+                                 "lat": lat, "lon": lon, "terrain": terrain})
+                return
+            self._send(200, res)
         elif path.startswith("/api/tomography/"):
             sid = path.strip("/").split("/")[2]
             with LOCK:
@@ -696,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send(500, {"error": f"tomographie orbitale impossible : {exc}"})
                 return
+            commander_mod.enrich_targets(orb)
+            orb["alerts"] = commander_mod.build_alerts(orb)
             orb["orbital_seconds"] = round(time.time() - t0, 3)
             oid = uuid.uuid4().hex[:12]
             orb["id"] = oid
@@ -706,6 +732,37 @@ class Handler(BaseHTTPRequestHandler):
                     oldest = min(ORBITAL, key=lambda s: ORBITAL[s]["created"])
                     del ORBITAL[oldest]
             self._send(200, orbital_mod.orbital_payload(orb, include_data=True))
+        elif path == "/api/commander/superres":
+            body = self._read_body()
+            if not isinstance(body, dict):
+                body = {}
+            oid = str(body.get("orb_id", ""))
+            with LOCK:
+                orb = ORBITAL.get(oid)
+            if not orb:
+                self._send(404, {"error": "tomographie orbitale inconnue "
+                                          "(lancez d'abord un scan orbital)"})
+                return
+            factor = body.get("factor", 4)
+            hs_grid = None
+            try:
+                elev = realdata.fetch_elevation_grid(
+                    orb["lat"], orb["lon"],
+                    max(0.5, orb["length_m"] / 2000.0))
+                hs_grid = elev["grid_m"]
+            except Exception:
+                hs_grid = None
+            try:
+                res = commander_mod.super_resolve(orb["section"],
+                                                  factor=factor,
+                                                  hs_grid=hs_grid)
+            except Exception as exc:
+                self._send(500, {"error": f"super-resolution impossible : {exc}"})
+                return
+            res["orb_id"] = oid
+            res["lat"] = orb["lat"]
+            res["lon"] = orb["lon"]
+            self._send(200, res)
         elif path == "/api/vip/compare":
             body = self._read_body()
             if not isinstance(body, dict):

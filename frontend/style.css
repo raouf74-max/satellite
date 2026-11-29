@@ -577,3 +577,64 @@ footer {
   color: var(--muted);
   border-top: 1px solid var(--border);
 }
+
+/* ---- v1.8 : Commander (alertes, super-resolution, fenetre de scan) ---- */
+.alert-card {
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.alert-card h3 { color: #ef4444; font-size: 13.5px; margin: 4px 0 8px; }
+.alert-item { border-top: 1px dashed rgba(239, 68, 68, 0.3); padding: 8px 0; }
+.alert-item:first-of-type { border-top: none; }
+.alert-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.alert-chip {
+  border: 1px solid; border-radius: 10px;
+  padding: 1px 8px; font-size: 11px;
+}
+.alert-item ul { margin: 6px 0 0 18px; padding: 0; }
+.alert-item li { font-size: 12px; color: var(--muted); margin: 2px 0; }
+
+.scanwin {
+  border: 1px solid var(--border);
+  background: rgba(14, 165, 233, 0.05);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.scanwin h3 { color: var(--accent); font-size: 13.5px; margin: 4px 0 8px; }
+.scanwin-gauge { display: flex; align-items: baseline; gap: 12px; }
+.scanwin-index { font-size: 30px; font-weight: 700; }
+.scanwin-verdict { font-size: 13px; }
+.scanwin-factors {
+  display: flex; flex-wrap: wrap; gap: 8px 18px;
+  font-size: 12px; color: var(--muted); margin: 8px 0;
+}
+.scanwin-best { font-size: 12.5px; margin: 6px 0; }
+.scanwin ul { margin: 6px 0 0 18px; padding: 0; }
+.scanwin li { font-size: 12px; color: var(--muted); margin: 2px 0; }
+
+.sr-compare {
+  border: 1px solid var(--border);
+  background: rgba(14, 165, 233, 0.05);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.sr-compare h3 { color: var(--accent); font-size: 13.5px; margin: 4px 0 8px; }
+.sr-holder { position: relative; }
+.sr-holder canvas {
+  width: 100%; height: auto; display: block;
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.sr-wipe-line {
+  position: absolute; top: 0; bottom: 0; width: 2px;
+  background: #fbbf24; pointer-events: none;
+}
+.sr-wipe-label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+.sr-wipe-label input { width: 100%; }
+
+.reco-cell { font-size: 11px; color: var(--muted); max-width: 340px; }
+#btn_pdf { width: 100%; margin-top: 6px; }

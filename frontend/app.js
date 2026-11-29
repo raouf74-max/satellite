@@ -13,6 +13,8 @@ const state = {
   tomo: null,         // tomographie du sous-sol
   vip: null,          // analyse VIP InSAR avant/apres
   measure: { mode: null, points: [] },
+  sr: null,           // resultat AI Super-Resolution 4x
+  scanwin: null,      // fenetre optimale de scan orbital
 };
 
 const $ = (id) => document.getElementById(id);
@@ -130,6 +132,7 @@ function bindActions() {
   bindVip();
   bindSentinel();
   bind3D();
+  bindCommander();
   initLeaflet();
 }
 
@@ -407,6 +410,9 @@ async function runOrbitalScan() {
       `${orb.penetration.sar_m} m, thermique ${orb.penetration.thermal_m} m, ` +
       `gravimag ${orb.penetration.gravmag_m} m — axe : ${orb.axis.source}`;
     renderTomoTargets();
+    renderTomoAlert();
+    drawTacticalGrid();
+    $("btn_superres").disabled = false;
     refreshMapOverlays();
     drawTomography();
     showTab("tomo");
@@ -503,7 +509,7 @@ function renderTomoTargets() {
     + "<table><thead><tr><th>Nature estimée</th><th>X sur axe</th><th>Profondeur</th>"
     + "<th>Taille</th><th>Volume</th><th>Géométrie régulière</th><th>Confiance</th>"
     + "<th>SAR</th><th>ΔT jour-nuit</th><th>Dipôle mag.</th>"
-    + "<th>Polarimétrie EM</th><th>Signature détaillée</th></tr></thead><tbody>"
+    + "<th>Polarimétrie EM</th><th>Signature détaillée</th><th>Recommandations</th></tr></thead><tbody>"
     + tomo.targets.map((t) => `
       <tr>
         <td><span class="badge" style="border-color:${t.color};color:${t.color}">${t.nature_label}</span></td>
@@ -518,6 +524,8 @@ function renderTomoTargets() {
         <td>${t.measured.anomalie_mag_nt} nT</td>
         <td>${t.measured.polarimetrie_em_pct}%</td>
         <td>${signatureHtml(t)}</td>
+        <td class="reco-cell">${(t.recommandations || [])
+    .map((r) => "• " + r).join("<br>")}</td>
       </tr>`).join("")
     + "</tbody></table>";
 }
@@ -681,9 +689,11 @@ function initLeaflet() {
   mapState.zonesLayer = L.layerGroup().addTo(map);
   mapState.measureLayer = L.layerGroup().addTo(map);
   mapState.tomoLayer = L.layerGroup().addTo(map);
+  mapState.tacticalLayer = L.layerGroup().addTo(map);
   mapState.layerControl = L.control.layers(mapState.baseLayers, {
     "Détections locales": mapState.detectionsLayer,
     "Zones prometteuses": mapState.zonesLayer,
+    "Grille tactique": mapState.tacticalLayer,
   }, { collapsed: true }).addTo(map);
 
   ["lat", "lon", "radius_km"].forEach((id) =>
@@ -729,7 +739,8 @@ function clearResults() {
     }
     mapState.overlays = {};
     [mapState.detectionsLayer, mapState.zonesLayer, mapState.measureLayer,
-     mapState.tomoLayer].forEach((g) => { if (g) g.clearLayers(); });
+     mapState.tomoLayer, mapState.tacticalLayer].forEach(
+      (g) => { if (g) g.clearLayers(); });
     resetLayerControl();
   }
   state.satellite = null;
@@ -741,13 +752,19 @@ function clearResults() {
   state.profile = null;
   state.satLayer = "composite";
   state.measure = { mode: null, points: [] };
+  state.sr = null;
+  state.scanwin = null;
   ["btn_tool_axis", "btn_tool_area"].forEach((id) => $(id).classList.remove("active"));
   $("sat_summary").classList.add("hidden");
   $("zones_list").innerHTML = "";
   $("tomo_targets").innerHTML = "";
+  $("tomo_alert").classList.add("hidden");
+  $("scanwin").classList.add("hidden");
+  $("sr_compare").classList.add("hidden");
+  $("btn_superres").disabled = true;
   $("det_table").querySelector("tbody").innerHTML = "";
   $("measure_info").classList.add("hidden");
-  ["btn_kml", "btn_gpx", "btn_csv", "btn_report"].forEach((id) =>
+  ["btn_kml", "btn_gpx", "btn_csv", "btn_report", "btn_pdf"].forEach((id) =>
     $(id).classList.add("hidden"));
   redrawAll();
 }
@@ -760,6 +777,7 @@ function resetLayerControl() {
     "Zones prometteuses": mapState.zonesLayer,
     "Cibles tomographie": mapState.tomoLayer,
     "Mesures (axe/surface)": mapState.measureLayer,
+    "Grille tactique": mapState.tacticalLayer,
   }, { collapsed: true }).addTo(mapState.map);
 }
 
@@ -1042,7 +1060,7 @@ function updateExportLinks() {
   $("btn_gpx").href = base + "?format=gpx" + (qs ? "&" + qs.slice(1) : "");
   $("btn_csv").href = base + "?format=csv" + (qs ? "&" + qs.slice(1) : "");
   $("btn_report").href = `/api/satellite/${sat.id}/report.html${qs}`;
-  ["btn_kml", "btn_gpx", "btn_csv", "btn_report"].forEach((id) =>
+  ["btn_kml", "btn_gpx", "btn_csv", "btn_report", "btn_pdf"].forEach((id) =>
     $(id).classList.remove("hidden"));
 }
 
@@ -1753,7 +1771,7 @@ function init3D() {
     return false;
   }
   const canvas = $("v3d_canvas");
-  v3d.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  v3d.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
   v3d.renderer.setClearColor(0x05070b);
   v3d.scene = new THREE.Scene();
   v3d.camera = new THREE.PerspectiveCamera(50, 2, 0.01, 100);
@@ -1899,5 +1917,420 @@ function draw3D() {
   build3DScene();
   render3D();
 }
+
+/* ------------------------------------------------------------------ */
+/* Commander : alertes, grille tactique, super-resolution, fenetre     */
+/* ------------------------------------------------------------------ */
+
+const ALERT_COLORS = { elevee: "#ef4444", moyenne: "#f59e0b",
+                       "a confirmer": "#a78bfa" };
+
+function renderTomoAlert() {
+  const el = $("tomo_alert");
+  const targets = (state.tomo && state.tomo.targets) || [];
+  const alerts = targets.filter((t) => t.alert ||
+    ["cavite", "metal_ferreux", "metal_non_ferreux"].includes(t.nature));
+  if (!alerts.length) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.classList.remove("hidden");
+  el.innerHTML = "<h3>\u{1F6A8} Fiche d'alerte automatique \u2014 "
+    + alerts.length + " cible(s) \u00e0 v\u00e9rifier sur le terrain</h3>"
+    + alerts.map((t) => `
+      <div class="alert-item">
+        <div class="alert-head">
+          <b>${t.nature_label}</b>
+          <span class="alert-chip" style="background:${ALERT_COLORS[t.alert_level] || "#64748b"}22;border-color:${ALERT_COLORS[t.alert_level] || "#64748b"}">
+            ${t.alert_level || "\u00e0 confirmer"}</span>
+          <span>${t.confidence_pct}% de confiance</span>
+        </div>
+        <div class="hint">${t.morphologie || ""} \u2014 profondeur ${t.depth_m} m,
+          dimensions ~${t.size_m} m, volume ~${t.volume_m3} m\u00b3
+          ${t.geo ? "\u2014 " + t.geo.lat.toFixed(6) + ", " + t.geo.lon.toFixed(6) : ""}</div>
+        <ul>${(t.recommandations || []).map((r) => "<li>" + r + "</li>").join("")}</ul>
+      </div>`).join("");
+}
+
+function drawTacticalGrid() {
+  if (!mapState.ready) return;
+  mapState.tacticalLayer.clearLayers();
+  const targets = (state.tomo && state.tomo.targets) || [];
+  const top = targets.slice(0, 3);
+  for (let i = 0; i < top.length; i++) {
+    const t = top[i];
+    const tac = t.tactical || (t.geo
+      ? { spacing_m: 5, points: [
+          { role: "centre", lat: t.geo.lat, lon: t.geo.lon }] }
+      : null);
+    if (!tac) continue;
+    const pts = tac.points;
+    const byRole = {};
+    pts.forEach((p) => { byRole[p.role] = p; });
+    if (byRole.nord && byRole.sud) {
+      L.polyline([[byRole.nord.lat, byRole.nord.lon],
+                  [byRole.sud.lat, byRole.sud.lon]],
+        { color: "#fbbf24", weight: 1.5, dashArray: "4 4" })
+        .addTo(mapState.tacticalLayer);
+    }
+    if (byRole.est && byRole.ouest) {
+      L.polyline([[byRole.est.lat, byRole.est.lon],
+                  [byRole.ouest.lat, byRole.ouest.lon]],
+        { color: "#fbbf24", weight: 1.5, dashArray: "4 4" })
+        .addTo(mapState.tacticalLayer);
+    }
+    pts.forEach((p) => {
+      const isCenter = p.role === "centre";
+      L.circleMarker([p.lat, p.lon], {
+        radius: isCenter ? 6 : 4, color: "#fbbf24", weight: 2,
+        fillColor: isCenter ? "#f59e0b" : "#0b1220", fillOpacity: 0.9,
+      }).bindTooltip("W" + (i + 1) + " " + p.role.toUpperCase()
+        + " \u2014 " + p.lat.toFixed(6) + ", " + p.lon.toFixed(6)
+        + " (" + (tac.spacing_m || 5) + " m)")
+        .addTo(mapState.tacticalLayer);
+    });
+  }
+}
+
+async function runSuperRes() {
+  if (!state.tomo || !state.tomo.id) {
+    setStatus("Lancez d'abord un scan orbital");
+    return;
+  }
+  try {
+    setStatus("AI Super-R\u00e9solution 4x en cours\u2026", true);
+    const sr = await api("/api/commander/superres", {
+      method: "POST",
+      body: JSON.stringify({ orb_id: state.tomo.id, factor: 4 }),
+    });
+    state.sr = sr;
+    $("sr_compare").classList.remove("hidden");
+    $("sr_wipe").value = 50;
+    drawSRComparator();
+    setStatus("Super-r\u00e9solution 4x : nettet\u00e9 + " + sr.gain_pct + "% ("
+      + sr.n_before.nx + "\u00d7" + sr.n_before.nz + " \u2192 "
+      + sr.n_after.nx + "\u00d7" + sr.n_after.nz + ")");
+  } catch (err) {
+    setStatus("Erreur : " + err.message);
+  }
+}
+
+function srColor(q) {
+  const t = Math.max(0, Math.min(255, q)) / 255;
+  return [Math.round(255 * Math.min(1, Math.max(0, 1.6 * t - 0.3))),
+          Math.round(255 * Math.min(1, Math.max(0, 1.8 * t))),
+          Math.round(255 * Math.min(1, Math.max(0, 1.4 - 1.8 * t)))];
+}
+
+function drawSRComparator() {
+  const sr = state.sr;
+  if (!sr) return;
+  const canvas = $("sr_canvas");
+  const nx = sr.n_after.nx, nz = sr.n_after.nz;
+  canvas.width = nx; canvas.height = nz;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(nx, nz);
+  const wipe = (parseInt($("sr_wipe").value, 10) / 100) * nx;
+  const bnx = sr.n_before.nx, bnz = sr.n_before.nz;
+  for (let j = 0; j < nz; j++) {
+    const bj = Math.min(bnz - 1, Math.floor(j * bnz / nz));
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      const q = i < wipe
+        ? sr.before_flat[bj * bnx + Math.min(bnx - 1, Math.floor(i * bnx / nx))]
+        : sr.after_flat[k];
+      const rgb = srColor(q);
+      img.data[k * 4] = rgb[0]; img.data[k * 4 + 1] = rgb[1];
+      img.data[k * 4 + 2] = rgb[2]; img.data[k * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const pct = parseInt($("sr_wipe").value, 10);
+  $("sr_wipe_line").style.left = pct + "%";
+  $("sr_metrics").textContent = sr.method
+    + " \u2014 \u00e9nergie de contours : " + sr.energy_before + " \u2192 "
+    + sr.energy_after + " (gain + " + sr.gain_pct + "%)"
+    + " \u2014 entr\u00e9es : " + sr.inputs.join(", ");
+}
+
+async function runScanWindow() {
+  try {
+    setStatus("Analyse des conditions orbitales\u2026", true);
+    const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+    const terrain = $("orb_terrain").value || "sol_aride";
+    const sw = await api("/api/commander/scan_window?lat=" + lat
+      + "&lon=" + lon + "&terrain=" + encodeURIComponent(terrain));
+    state.scanwin = sw;
+    renderScanWin(sw);
+    if (sw.status === "ok") {
+      setStatus("Fen\u00eatre de scan : indice de p\u00e9n\u00e9trabilit\u00e9 "
+        + sw.current.index + "% \u2014 " + sw.current.verdict);
+    } else {
+      setStatus("Conditions orbitales indisponibles : " + (sw.error || "?"));
+    }
+  } catch (err) {
+    setStatus("Erreur : " + err.message);
+  }
+}
+
+function renderScanWin(sw) {
+  const el = $("scanwin");
+  if (!sw || sw.status !== "ok") {
+    el.classList.remove("hidden");
+    el.innerHTML = "<h3>\u{1F9CA} Fen\u00eatre optimale de scan orbital</h3>"
+      + "<p class=\"hint\">Donn\u00e9es indisponibles : "
+      + (sw && sw.error ? sw.error : "?")
+      + " (connexion Internet requise)</p>";
+    return;
+  }
+  const idx = sw.current.index;
+  const col = idx >= 75 ? "#22c55e" : idx >= 55 ? "#f59e0b"
+            : idx >= 35 ? "#f97316" : "#ef4444";
+  const f = sw.current.factors;
+  el.classList.remove("hidden");
+  el.innerHTML = "<h3>\u{1F9CA} Fen\u00eatre optimale de scan orbital (donn\u00e9es r\u00e9elles Open-Meteo)</h3>"
+    + "<div class=\"scanwin-gauge\">"
+    + "<span class=\"scanwin-index\" style=\"color:" + col + "\">" + idx + "%</span>"
+    + "<span class=\"scanwin-verdict\">" + sw.current.verdict + "</span></div>"
+    + "<div class=\"scanwin-factors\">"
+    + "<span>Humidit\u00e9 du sol : " + f.soil_moisture_pct + " %</span>"
+    + "<span>Pluie 72 h : " + f.precip_72h_mm + " mm</span>"
+    + "<span>Pluie 24 h (pr\u00e9vu) : " + f.precip_24h_mm + " mm</span>"
+    + "<span>Amplitude thermique jour/nuit : " + f.thermal_amplitude_c + " K</span>"
+    + "<span>Score SAR : " + f.sar_score + " / thermique : " + f.thermal_score
+    + " / m\u00e9t\u00e9o : " + f.weather_score + "</span></div>"
+    + (sw.best_day ? "<div class=\"scanwin-best\">\u{1F4C5} Meilleur jour (7 jours) : <b>"
+        + sw.best_day.date + "</b> \u2014 indice " + sw.best_day.index
+        + "%, pluie " + sw.best_day.precip_mm + " mm, amplitude "
+        + sw.best_day.amplitude_c + " K</div>" : "")
+    + "<ul>" + sw.current.advice.map((a) => "<li>" + a + "</li>").join("") + "</ul>";
+}
+
+function signatureChartCanvas() {
+  const targets = (state.tomo && state.tomo.targets) || [];
+  if (!targets.length) return null;
+  const metrics = [
+    ["SAR (dB)", (t) => t.measured.sar_db],
+    ["\u0394T jour-nuit (K)", (t) => t.measured.delta_t_jour_nuit_k],
+    ["Dip\u00f4le mag. (nT)", (t) => t.measured.anomalie_mag_nt],
+    ["Polarim\u00e9trie EM (%)", (t) => t.measured.polarimetrie_em_pct],
+  ];
+  const c = document.createElement("canvas");
+  c.width = 900; c.height = 70 + targets.length * 90;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#0b1220"; ctx.fillRect(0, 0, c.width, c.height);
+  const norm = metrics.map(([, get]) => {
+    const vals = targets.map(get).map(Math.abs);
+    return Math.max(1e-6, ...vals);
+  });
+  ctx.font = "13px sans-serif";
+  targets.forEach((t, ti) => {
+    const y0 = 50 + ti * 90;
+    ctx.fillStyle = "#e2e8f0";
+    ctx.fillText(t.nature_label.slice(0, 52) + " (conf. "
+      + t.confidence_pct + "%)", 10, y0);
+    metrics.forEach(([label, get], mi) => {
+      const v = get(t);
+      const w = (Math.abs(v) / norm[mi]) * 380;
+      const x0 = 200, yy = y0 + 16 + mi * 15;
+      ctx.fillStyle = v >= 0 ? "#38bdf8" : "#ef4444";
+      ctx.fillRect(x0, yy, Math.max(2, w), 9);
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(label + " : " + v, 590, yy + 9);
+    });
+  });
+  return c;
+}
+
+function dataSourceLabel() {
+  const s = state.satellite && state.satellite.sentinel;
+  if (s && s.source) return s.source + " (Sentinel-2 r\u00e9el)";
+  if (state.satellite) {
+    return "couches satellitaires d\u00e9terministes + donn\u00e9es r\u00e9elles ouvertes "
+      + "(Open-Meteo / NASA POWER / WMM-2025)";
+  }
+  return "simulation locale";
+}
+
+async function buildPdfReport() {
+  const ctor = window.jspdf && window.jspdf.jsPDF;
+  if (!ctor) {
+    setStatus("jsPDF non charg\u00e9 (connexion Internet requise pour le PDF)");
+    return;
+  }
+  if (!state.tomo) {
+    setStatus("Lancez d'abord un scan orbital");
+    return;
+  }
+  try {
+    setStatus("G\u00e9n\u00e9ration du rapport PDF avec images\u2026", true);
+    const doc = new ctor({ unit: "pt", format: "a4" });
+    const W = doc.internal.pageSize.getWidth();
+    const M = 40;
+    const CW = W - 2 * M;
+    let y = M;
+
+    doc.setFontSize(17);
+    doc.text("GeoDetect \u2014 Rapport d'analyse complet", M, y); y += 20;
+    doc.setFontSize(9);
+    doc.text("G\u00e9n\u00e9r\u00e9 le " + new Date().toLocaleString("fr-FR")
+      + " \u2014 GeoDetect AI Super-Resolution & Tactical Field Commander", M, y);
+    y += 16;
+
+    const lat = parseFloat($("lat").value), lon = parseFloat($("lon").value);
+    let conv = null;
+    try {
+      conv = await api("/api/geo/convert?text="
+        + encodeURIComponent(lat + "," + lon));
+    } catch (_) { conv = null; }
+    const radius = $("radius_km").value;
+    const metaLines = [
+      "Coordonn\u00e9es d\u00e9cimales : " + lat.toFixed(6) + ", " + lon.toFixed(6),
+      "DMS : " + (conv ? conv.dms : "n/d"),
+      "UTM : " + (conv && conv.utm ? conv.utm.label : "n/d"),
+      "Rayon d'\u00e9tude : " + radius + " km",
+      "Source des donn\u00e9es : " + dataSourceLabel(),
+      "Mode de ciblage : " + (state.tomo.prospection_mode_label || "-")
+        + " \u2014 terrain : " + (state.tomo.terrain_label || "-")
+        + " \u2014 bande SAR : " + (state.tomo.band_label || "-"),
+      "P\u00e9n\u00e9tration orbitale : SAR "
+        + state.tomo.penetration.sar_m + " m, thermique "
+        + state.tomo.penetration.thermal_m + " m, gravimag "
+        + state.tomo.penetration.gravmag_m + " m",
+    ];
+    if (state.scanwin && state.scanwin.status === "ok") {
+      metaLines.push("Indice de p\u00e9n\u00e9trabilit\u00e9 orbitale : "
+        + state.scanwin.current.index + "% \u2014 "
+        + state.scanwin.current.verdict
+        + (state.scanwin.best_day
+          ? " \u2014 meilleur jour : " + state.scanwin.best_day.date : ""));
+    }
+    metaLines.forEach((l) => { doc.text(l, M, y); y += 13; });
+
+    const alerts = state.tomo.targets.filter((t) => t.alert);
+    if (alerts.length) {
+      y += 8;
+      doc.setFontSize(12); doc.setTextColor(190, 30, 30);
+      doc.text("FICHE D'ALERTE \u2014 " + alerts.length
+        + " cible(s) \u00e0 v\u00e9rifier (cavit\u00e9 / m\u00e9tal)", M, y);
+      doc.setTextColor(0); y += 14; doc.setFontSize(9);
+      alerts.forEach((t, i) => {
+        doc.text((i + 1) + ". " + t.nature_label + " \u2014 "
+          + (t.morphologie || "") + " \u2014 prof. " + t.depth_m
+          + " m \u2014 dim. " + t.size_m + " m \u2014 confiance "
+          + t.confidence_pct + "%", M, y); y += 12;
+      });
+      doc.setFontSize(10);
+    }
+
+    y += 10;
+    doc.setFontSize(12);
+    doc.text("Anomalies d\u00e9tect\u00e9es (" + state.tomo.targets.length + ")", M, y);
+    y += 14;
+    const cols = ["#", "Nature", "Forme", "Prof. (m)", "Dim. (m)",
+                  "Vol. (m3)", "Conf."];
+    const cwid = [22, 150, 80, 50, 50, 55, 58];
+    let x = M;
+    doc.setFontSize(8);
+    cols.forEach((c, i) => { doc.text(c, x, y); x += cwid[i]; });
+    y += 4;
+    doc.setDrawColor(120);
+    doc.line(M, y, M + cwid.reduce((a, b) => a + b, 0), y); y += 11;
+    state.tomo.targets.forEach((t, i) => {
+      x = M;
+      const row = [String(i + 1), t.nature_label.slice(0, 40), t.forme,
+                   String(t.depth_m), String(t.size_m),
+                   String(t.volume_m3), t.confidence_pct + "%"];
+      row.forEach((cell, ci) => { doc.text(cell, x, y); x += cwid[ci]; });
+      y += 12;
+    });
+
+    doc.setFontSize(9);
+    y += 8;
+    doc.text("Recommandations techniques d'intervention :", M, y); y += 13;
+    state.tomo.targets.slice(0, 4).forEach((t) => {
+      doc.text("- " + t.nature_label + " (prof. " + t.depth_m + " m) :", M, y);
+      y += 11;
+      (t.recommandations || []).forEach((r) => {
+        const wrapped = doc.splitTextToSize("  \u2022 " + r, CW);
+        wrapped.forEach((wl) => { doc.text(wl, M, y); y += 11; });
+      });
+      y += 3;
+    });
+
+    const addImagePage = (title, dataUrl, capH) => {
+      doc.addPage();
+      doc.setFontSize(12);
+      doc.text(title, M, 50);
+      if (dataUrl) {
+        const h = Math.min(capH || 620, 680);
+        doc.addImage(dataUrl, "JPEG", M, 62, CW, h);
+      } else {
+        doc.setFontSize(9);
+        doc.text("Capture indisponible.", M, 80);
+      }
+    };
+
+    let mapUrl = null;
+    try {
+      const mc = await html2canvas($("map-holder"),
+        { useCORS: true, scale: 1.5, backgroundColor: "#0b1220",
+          logging: false });
+      mapUrl = mc.toDataURL("image/jpeg", 0.85);
+    } catch (_) { mapUrl = null; }
+    const mh = $("map-holder");
+    addImagePage("Carte satellite \u2014 cible + grille tactique + rayon d'\u00e9tude",
+      mapUrl, CW * (mh.clientHeight / Math.max(1, mh.clientWidth)));
+
+    let tomoUrl = null;
+    try {
+      const tc = $("tomo_canvas");
+      if (tc && tc.width) tomoUrl = tc.toDataURL("image/jpeg", 0.9);
+    } catch (_) { tomoUrl = null; }
+    addImagePage("Coupe tomographique 2D (scan orbital)", tomoUrl, 300);
+
+    let v3Url = null;
+    try {
+      const vc = $("v3d_canvas");
+      if (vc && vc.width && v3d.ready) v3Url = vc.toDataURL("image/jpeg", 0.9);
+    } catch (_) { v3Url = null; }
+    addImagePage("Vue 3D du sous-sol (cube g\u00e9ologique + cibles)", v3Url, 300);
+
+    const sigCanvas = signatureChartCanvas();
+    addImagePage("Signatures physiques des cibles",
+      sigCanvas ? sigCanvas.toDataURL("image/jpeg", 0.9) : null, 420);
+
+    doc.addPage();
+    doc.setFontSize(12);
+    doc.text("Grille tactique de v\u00e9rification terrain (5 waypoints par cible)", M, 50);
+    doc.setFontSize(8);
+    let ty = 70;
+    state.tomo.targets.slice(0, 3).forEach((t, i) => {
+      doc.setFontSize(9);
+      doc.text("Cible #" + (i + 1) + " \u2014 " + t.nature_label
+        + " (confiance " + t.confidence_pct + "%)", M, ty); ty += 12;
+      doc.setFontSize(8);
+      (t.tactical ? t.tactical.points : []).forEach((p) => {
+        doc.text("  " + p.role.toUpperCase() + " : " + p.lat.toFixed(6)
+          + ", " + p.lon.toFixed(6), M, ty); ty += 11;
+      });
+      ty += 8;
+    });
+    doc.setFontSize(8);
+    doc.setTextColor(110);
+    doc.text("Waypoints inclus dans les exports KML (Google Earth) et GPX (GPS mobile).",
+      M, ty + 6);
+
+    doc.save("geodetect_rapport_complet.pdf");
+    setStatus("Rapport PDF complet g\u00e9n\u00e9r\u00e9 (images + tableaux + recommandations)");
+  } catch (err) {
+    setStatus("Erreur PDF : " + err.message);
+  }
+}
+
+function bindCommander() {
+  $("btn_pdf").addEventListener("click", buildPdfReport);
+  $("btn_superres").addEventListener("click", runSuperRes);
+  $("btn_scanwin").addEventListener("click", runScanWindow);
+  $("sr_wipe").addEventListener("input", drawSRComparator);
+}
+
 
 init();

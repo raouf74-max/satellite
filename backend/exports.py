@@ -127,6 +127,17 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
                     f"dipole {t['measured']['anomalie_mag_nt']} nT, "
                     f"polarimetrie EM {t['measured']['polarimetrie_em_pct']}%"),
             })
+        for i, t in enumerate(orbital.get("targets", []), 1):
+            tac = t.get("tactical") or {}
+            for w in tac.get("points", []):
+                points.append({
+                    "name": (f"Waypoint tactique {w['role'].upper()} "
+                             f"\u2014 cible #{i}"),
+                    "lat": w["lat"], "lon": w["lon"],
+                    "description": (
+                        f"Grille tactique {tac.get('spacing_m', 5)} m autour de "
+                        f"{t['nature_label']} (profondeur {t['depth_m']} m, "
+                        f"confiance {t['confidence_pct']}%)")})
     if vip:
         for i, z in enumerate(vip.get("zones", []), 1):
             points.append({
