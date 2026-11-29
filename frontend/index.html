@@ -129,7 +129,7 @@
       <a id="btn_kml" class="button hidden" href="#" download>🌍 Google Earth (KML)</a>
       <a id="btn_gpx" class="button hidden" href="#" download>📱 GPS (GPX)</a>
       <a id="btn_report" class="button hidden" href="#" target="_blank">📋 Rapport HTML/PDF</a>
-      <button id="btn_pdf" class="button hidden" type="button">📄 Exporter le Rapport Complet (PDF avec Images)</button>
+      <button id="btn_pdf" class="button hidden" type="button">📄 Exporter Rapport PDF (avec Images)</button>
     </div>
   </aside>
 
@@ -140,7 +140,7 @@
       <button class="tab" data-view="sat">Satellite &amp; fusion</button>
       <button class="tab" data-view="topo">Topographie</button>
       <button class="tab" data-view="tomo">Sous-sol (orbital)</button>
-      <button class="tab" data-view="3d">🧊 Visualisation 3D</button>
+      <button class="tab" data-view="3d">🧊 Vue 3D</button>
       <button class="tab" data-view="table">Détections</button>
       <button class="tab" data-view="vip">★ VIP Orbital Intelligence</button>
     </div>
@@ -237,6 +237,7 @@
       </div>
       <div class="canvas-wrap v3d-wrap">
         <canvas id="v3d_canvas"></canvas>
+        <div id="v3d_labels" class="v3d-labels"></div>
         <div id="v3d_tooltip" class="v3d-tooltip hidden"></div>
       </div>
       <p class="hint">Rotation : glisser la souris — zoom : molette — survolez une
@@ -284,6 +285,10 @@
     <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
     <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
     <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
+    <input id="map_search" type="text" class="map-search"
+           placeholder="Ville ou coordonnées (Paris, 36.72, 10.17…)">
+    <button id="btn_search" class="tool-btn" title="Rechercher un lieu ou des coordonnées">🔍</button>
+    <button id="btn_fullscreen" class="tool-btn" title="Plein écran">⛶ Plein écran</button>
     <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
       <option value="none">Couleurs naturelles</option>
       <option value="ndvi">NDVI (végétation)</option>
@@ -308,10 +313,10 @@
 </section>
 
 <footer>
-  GeoDetect v1.8 — connexion réelle Copernicus/Sentinel Hub, carte satellite
-  pleine largeur, visualisation 3D, tomographie orbitale + modes de ciblage,
-  VIP avant/après (InSAR + AI Geo-Advisor), AI Super-Resolution 4x, fenêtre
-  optimale de scan orbital, grille tactique 5 waypoints, rapport PDF avec images.
+  GeoDetect v1.9 — carte fluide (zoom/pan animés, plein écran, recherche),
+  vue 3D avec étiquettes flottantes, connexion réelle Copernicus/Sentinel Hub,
+  tomographie orbitale + modes de ciblage, VIP avant/après (InSAR),
+  AI Super-Resolution 4x, grille tactique, rapport PDF avec images.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

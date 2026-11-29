@@ -638,3 +638,40 @@ footer {
 
 .reco-cell { font-size: 11px; color: var(--muted); max-width: 340px; }
 #btn_pdf { width: 100%; margin-top: 6px; }
+
+/* ---- v1.9 : carte fluide, plein ecran, recherche, etiquettes 3D ---- */
+.map-search {
+  width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 12px;
+}
+.map-search:focus { outline: 1px solid var(--accent); }
+
+#map-holder.is-fullscreen {
+  height: 100vh;
+  min-height: 100vh;
+  border-radius: 0;
+}
+
+.v3d-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.v3d-label {
+  position: absolute;
+  transform: translate(-50%, -130%);
+  background: rgba(5, 7, 11, 0.82);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}

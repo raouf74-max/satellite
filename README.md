@@ -295,6 +295,19 @@ rapport imprimable).
   vérité terrain activable, table des détections avec niveaux de confiance.
 - **Rapports** : JSON (API) et CSV téléchargeable.
 
+### Carte fluide, plein écran, recherche & étiquettes 3D (v1.9)
+- **Fluidité maximale** : Leaflet initialisé avec `preferCanvas`,
+  animations de zoom/fade/marqueurs, `zoomSnap 0.25` et tuiles
+  Esri/OSM avec `updateWhenIdle: false` + `keepBuffer: 4`
+  (pan et zoom parfaitement fluides).
+- **⛶ Plein écran** de la carte en un clic (recalcul automatique du canvas).
+- **Recherche rapide** : ville ou lieu (Nominatim / OpenStreetMap) ou
+  coordonnées (décimal / DMS / UTM via le convertisseur) → recentrage
+  immédiat avec marqueur + rayon d'étude.
+- **🧊 Vue 3D** : étiquettes flottantes sur chaque cible (nature + profondeur),
+  projetées en temps réel pendant la rotation.
+- Bouton PDF renommé « 📄 Exporter Rapport PDF (avec Images) ».
+
 ## Démarrage
 
 Aucune dépendance : Python 3.8+ standard uniquement.

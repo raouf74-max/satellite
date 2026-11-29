@@ -646,15 +646,24 @@ const mapState = {
 function initLeaflet() {
   if (typeof L === "undefined" || mapState.ready) return;
   const el = document.getElementById("leaflet_map");
-  const map = L.map(el, { worldCopyJump: true }).setView(
+  const map = L.map(el, {
+    worldCopyJump: true,
+    preferCanvas: true,
+    zoomAnimation: true,
+    fadeAnimation: true,
+    markerZoomAnimation: true,
+    zoomSnap: 0.25,
+    zoomDelta: 0.5,
+  }).setView(
     [parseFloat($("lat").value) || 45, parseFloat($("lon").value) || 2], 5);
 
   const esri = L.tileLayer(
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    { maxZoom: 19,
+    { maxZoom: 19, updateWhenIdle: false, keepBuffer: 4,
       attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" });
   const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+    { maxZoom: 19, updateWhenIdle: false, keepBuffer: 4,
+      attribution: "&copy; OpenStreetMap contributors" });
   esri.addTo(map);
 
   mapState.map = map;
@@ -1715,8 +1724,32 @@ function bindSentinel() {
 /* ------------------------------------------------------------------ */
 
 const v3d = { ready: false, renderer: null, scene: null, camera: null,
-              group: null, targets: [], yaw: 0.7, pitch: 0.55, dist: 1.7,
-              vscale: 12, dragging: false, lastX: 0, lastY: 0, raycaster: null };
+              group: null, targets: [], labels: [], yaw: 0.7, pitch: 0.55,
+              dist: 1.7, vscale: 12, dragging: false, lastX: 0, lastY: 0,
+              raycaster: null };
+
+function clearV3DLabels() {
+  const holder = $("v3d_labels");
+  if (holder) holder.innerHTML = "";
+  v3d.labels = [];
+}
+
+function updateV3DLabels() {
+  if (!v3d.ready || !v3d.labels.length) return;
+  const canvas = $("v3d_canvas");
+  const W = canvas.clientWidth || 600, H = canvas.clientHeight || 420;
+  const vec = new THREE.Vector3();
+  for (const item of v3d.labels) {
+    vec.copy(item.mesh.position).project(v3d.camera);
+    if (vec.z > 1 || vec.z < -1) {
+      item.el.style.display = "none";
+      continue;
+    }
+    item.el.style.display = "block";
+    item.el.style.left = ((vec.x * 0.5 + 0.5) * W) + "px";
+    item.el.style.top = ((-vec.y * 0.5 + 0.5) * H) + "px";
+  }
+}
 
 const V3D_LAYERS = [
   { depth: [0.00, 0.33], color: 0x8a6b3d, name: "Couche superficielle" },
@@ -1807,9 +1840,11 @@ function disposeGroup() {
 function build3DScene() {
   if (!init3D()) return;
   disposeGroup();
+  clearV3DLabels();
   const group = new THREE.Group();
   v3d.group = group;
   v3d.targets = [];
+  v3d.labels = [];
   const tomo = state.tomo;
   const length = tomo && tomo.length_m ? tomo.length_m : 40;
   const maxDepth = tomo && tomo.max_depth_m ? tomo.max_depth_m : 10;
@@ -1869,6 +1904,11 @@ function build3DScene() {
       mesh.userData = { target: t };
       group.add(mesh);
       v3d.targets.push(mesh);
+      const lbl = document.createElement("div");
+      lbl.className = "v3d-label";
+      lbl.textContent = t.nature_label + " \u2014 " + t.depth_m + " m";
+      $("v3d_labels").appendChild(lbl);
+      v3d.labels.push({ el: lbl, mesh });
     }
   }
   v3d.scene.add(group);
@@ -1882,6 +1922,7 @@ function render3D() {
                           r * Math.cos(phi) * Math.cos(theta));
   v3d.camera.lookAt(0, -0.35, 0);
   v3d.renderer.render(v3d.scene, v3d.camera);
+  updateV3DLabels();
 }
 
 function hover3D(e) {
@@ -1912,7 +1953,7 @@ function hover3D(e) {
 function draw3D() {
   const canvas = $("v3d_canvas");
   if (!canvas) return;
-  if (!init3D()) return;
+  if (!init3D()) { clearV3DLabels(); return; }
   resize3D();
   build3DScene();
   render3D();
@@ -2330,6 +2371,54 @@ function bindCommander() {
   $("btn_superres").addEventListener("click", runSuperRes);
   $("btn_scanwin").addEventListener("click", runScanWindow);
   $("sr_wipe").addEventListener("input", drawSRComparator);
+  $("btn_search").addEventListener("click", runMapSearch);
+  $("map_search").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runMapSearch();
+  });
+  $("btn_fullscreen").addEventListener("click", toggleMapFullscreen);
+  document.addEventListener("fullscreenchange", () => {
+    const holder = $("map-holder");
+    const fs = document.fullscreenElement === holder;
+    holder.classList.toggle("is-fullscreen", fs);
+    if (mapState.ready) setTimeout(() => mapState.map.invalidateSize(), 120);
+  });
+}
+
+function toggleMapFullscreen() {
+  const holder = $("map-holder");
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else if (holder.requestFullscreen) {
+    holder.requestFullscreen();
+  }
+}
+
+async function runMapSearch() {
+  const q = ($("map_search").value || "").trim();
+  if (!q) return;
+  try {
+    setStatus("Recherche : " + q + "…", true);
+    try {
+      const conv = await api("/api/geo/convert?text="
+        + encodeURIComponent(q));
+      setSite(conv.lat, conv.lon, { zoom: 15 });
+      setStatus("Coordonnées reconnues : " + conv.dms);
+      return;
+    } catch (_) {}
+    const res = await fetch("https://nominatim.openstreetmap.org/search"
+      + "?format=json&limit=1&accept-language=fr&q="
+      + encodeURIComponent(q));
+    const hits = await res.json();
+    if (!hits.length) {
+      setStatus("Lieu introuvable : " + q);
+      return;
+    }
+    const hit = hits[0];
+    setSite(parseFloat(hit.lat), parseFloat(hit.lon), { zoom: 14 });
+    setStatus("Lieu trouvé : " + hit.display_name.split(",").slice(0, 3).join(","));
+  } catch (err) {
+    setStatus("Erreur de recherche : " + err.message);
+  }
 }
 
 
