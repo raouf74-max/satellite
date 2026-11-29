@@ -27,7 +27,7 @@ def _esc(text):
 # --------------------------------------------------------------------------
 
 def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
-                     orbital=None):
+                     orbital=None, vip=None):
     """Renvoie (points, lignes) a exporter.
 
     points : [{name, lat, lon, description}]
@@ -127,6 +127,17 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
                     f"dipole {t['measured']['anomalie_mag_nt']} nT, "
                     f"polarimetrie EM {t['measured']['polarimetrie_em_pct']}%"),
             })
+    if vip:
+        for i, z in enumerate(vip.get("zones", []), 1):
+            points.append({
+                "name": f"VIP InSAR : {z['type_label']} #{i}",
+                "lat": z["latitude"], "lon": z["longitude"],
+                "description": (
+                    f"{z['description']} \u2014 d\u00e9placement "
+                    f"{z['displacement_mm']} mm, coh\u00e9rence {z['coherence']}, "
+                    f"confiance {z['confidence_pct']}%"),
+            })
+
     return points, lines
 
 
@@ -135,8 +146,8 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
 # --------------------------------------------------------------------------
 
 def build_kml(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
-              orbital=None):
-    points, lines = collect_entities(sat, survey, fusion, tomo, orbital)
+              orbital=None, vip=None):
+    points, lines = collect_entities(sat, survey, fusion, tomo, orbital, vip)
     placemarks = []
     for p in points:
         placemarks.append(f"""    <Placemark>
@@ -168,8 +179,8 @@ def build_kml(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
 # --------------------------------------------------------------------------
 
 def build_gpx(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
-              orbital=None):
-    points, _ = collect_entities(sat, survey, fusion, tomo, orbital)
+              orbital=None, vip=None):
+    points, _ = collect_entities(sat, survey, fusion, tomo, orbital, vip)
     wpts = []
     for p in points:
         wpts.append(f"""<wpt lat="{p['lat']:.6f}" lon="{p['lon']:.6f}">
@@ -188,12 +199,13 @@ def build_gpx(sat=None, survey=None, fusion=None, tomo=None, title="GeoDetect",
 # CSV
 # --------------------------------------------------------------------------
 
-def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None):
+def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None,
+              vip=None):
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["categorie", "nom", "latitude", "longitude",
                      "profondeur_m", "volume_m3", "confiance_pct", "details"])
-    points, lines = collect_entities(sat, survey, fusion, tomo, orbital)
+    points, lines = collect_entities(sat, survey, fusion, tomo, orbital, vip)
     for p in points:
         writer.writerow(["point", p["name"], round(p["lat"], 6), round(p["lon"], 6),
                          "", "", "", p["description"]])
@@ -222,6 +234,13 @@ def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None):
                              f"densite {m.get('contraste_densite')} g/cm3, "
                              f"dipole {m.get('anomalie_mag_nt')} nT, "
                              f"polarimetrie EM {m.get('polarimetrie_em_pct')}%"])
+    if vip:
+        for z in vip.get("zones", []):
+            writer.writerow(["zone_vip", z["type_label"], z["latitude"],
+                             z["longitude"], "", "", z["confidence_pct"],
+                             f"{z['description']}, deplacement "
+                             f"{z['displacement_mm']} mm, coherence "
+                             f"{z['coherence']}, rayon {z['radius_m']} m"])
     return buf.getvalue()
 
 
@@ -237,7 +256,7 @@ def _table(headers, rows):
 
 
 def build_report_html(sat=None, survey=None, fusion=None, tomo=None,
-                      orbital=None):
+                      orbital=None, vip=None):
     lat = lon = None
     if sat:
         lat, lon = sat["geo"]["lat"], sat["geo"]["lon"]
@@ -367,6 +386,31 @@ azimuth {orbital['axis']['azimuth_deg']}&deg;. Terrain : {orbital['terrain_label
 {orbital['geomag']['total_intensity_nt']} nT, inclinaison
 {orbital['geomag']['inclination_deg']}&deg;.</p>"""
 
+    vip_html = "<h2>7. Mode VIP &mdash; InSAR avant/apr&egrave;s</h2>" \
+        "<p>Comparaison non realisee.</p>"
+    if vip:
+        rows = [[z["type_label"], f"{z['latitude']:.5f}", f"{z['longitude']:.5f}",
+                 f"{z['displacement_mm']} mm", f"{z['radius_m']} m",
+                 f"{round(z['coherence'] * 100)}%", f"{z['confidence_pct']}%",
+                 z["description"]] for z in vip.get("zones", [])]
+        diag = vip.get("diagnostic") or {}
+        reco_html = ""
+        if diag.get("recommendations"):
+            reco_html = "<ul>" + "".join(
+                f"<li>{_esc(r)}</li>" for r in diag["recommendations"]) + "</ul>"
+        vip_html = f"""
+<h2>7. Mode VIP &mdash; InSAR avant/apr&egrave;s (Time Machine)</h2>
+<p>Intervalle analys&eacute; : <b>{_esc(str(vip.get('date_before', '?')))}
+&rarr; {_esc(str(vip.get('date_after', '?')))}</b>
+({vip.get('days_elapsed', '?')} jours) &mdash; rayon {vip.get('radius_km', '?')} km.
+Niveau de risque : <b>{_esc(str(diag.get('risk_level', '?')))}</b>.
+Mod&eacute;lisation d&eacute;terministe type InSAR &mdash; cha&icirc;ne
+Sentinel-1 r&eacute;elle &agrave; connecter (COMET-LiCS / ASF).</p>
+{_table(["Nature", "Latitude", "Longitude", "D&eacute;placement", "Rayon",
+         "Coh&eacute;rence", "Confiance", "Description"], rows)}
+<p><b>AI Geo-Advisor :</b> {_esc(diag.get('text', ''))}</p>
+{reco_html}"""
+
     summary_html = ""
     if fusion and fusion.get("summary"):
         s = fusion["summary"]
@@ -395,8 +439,9 @@ azimuth {orbital['axis']['azimuth_deg']}&deg;. Terrain : {orbital['terrain_label
   Imprimer / Enregistrer en PDF</button>
 <h1>{title}</h1>
 <p class="meta">Genere le {sat['created'] if sat else ''} &mdash;
-GeoDetect v1.3 (simulation + donnees reelles Open-Meteo / NASA POWER /
-WMM-2025). Valeurs de simulation a but pedagogique et de demonstration.</p>
+GeoDetect v1.7 (simulation + donnees reelles Open-Meteo / NASA POWER /
+WMM-2025 / Copernicus Sentinel). Valeurs a but pedagogique et de
+demonstration.</p>
 <h2>0. Localisation</h2>
 {coord_html}
 {summary_html}
@@ -404,6 +449,6 @@ WMM-2025). Valeurs de simulation a but pedagogique et de demonstration.</p>
 {layers_html}
 {det_html}
 {zone_html}
-{tomo_html}\n{orbital_html}
+{tomo_html}\n{orbital_html}\n{vip_html}
 </body></html>
 """

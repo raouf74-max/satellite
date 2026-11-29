@@ -75,6 +75,18 @@
       <button id="btn_detect" disabled>2. Analyser &amp; détecter</button>
     </div>
 
+    <div class="sentinel-panel">
+      <h3>🔑 Configuration API Satellite (Copernicus / Sentinel Hub)</h3>
+      <label>Client ID
+        <input id="sent_client_id" type="text" placeholder="SA-..." autocomplete="off">
+      </label>
+      <label>Client Secret
+        <input id="sent_client_secret" type="password" placeholder="••••••" autocomplete="off">
+      </label>
+      <button id="btn_sent_save" class="tool-btn">Enregistrer &amp; connecter</button>
+      <div id="sent_status" class="hint"></div>
+    </div>
+
     <h2>📍 Zone d'étude satellite</h2>
 
     <div class="grid2">
@@ -122,40 +134,14 @@
 
   <section id="views">
     <div class="tabs">
-      <button class="tab active" data-view="map">🗺 Carte satellite</button>
-      <button class="tab" data-view="gpr">Radar GPR (profil)</button>
+      <button class="tab active" data-view="gpr">Radar GPR (profil)</button>
       <button class="tab" data-view="mag">Carte magnétique (plan)</button>
       <button class="tab" data-view="sat">Satellite &amp; fusion</button>
       <button class="tab" data-view="topo">Topographie</button>
       <button class="tab" data-view="tomo">Sous-sol (orbital)</button>
+      <button class="tab" data-view="3d">🧊 Visualisation 3D</button>
       <button class="tab" data-view="table">Détections</button>
       <button class="tab" data-view="vip">★ VIP Orbital Intelligence</button>
-    </div>
-
-    <div id="view-map" class="view active">
-      <div class="map-toolbar">
-        <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
-        <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
-        <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
-        <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
-          <option value="none">Couleurs naturelles</option>
-          <option value="ndvi">NDVI (végétation)</option>
-          <option value="iron_oxide">Oxydes de fer</option>
-          <option value="hydrothermal">Altération hydrothermale</option>
-          <option value="false_ir">Faux coloré IR</option>
-        </select>
-      </div>
-      <div id="map-holder">
-        <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
-        <div id="cursor_coords" class="cursor-coords">—</div>
-      </div>
-      <div id="measure_info" class="hint hidden"></div>
-      <p class="hint map-hint">Coordonnées GPS live sous le curseur ; cliquez pour placer la zone
-      d'étude (recentrage + recalcul automatique). Outils Axe/Surface et filtres spectraux au-dessus.</p>
-      <div id="real_values" class="real-panel hidden">
-        <h3>Valeurs mesurées</h3>
-        <div id="real_values_body"></div>
-      </div>
     </div>
 
     <div id="view-gpr" class="view">
@@ -172,6 +158,7 @@
     </div>
 
     <div id="view-sat" class="view">
+      <div id="sentinel_badge" class="sentinel-badge hidden">🛰️ Source : Donn&eacute;es R&eacute;elles Sentinel-2 (Copernicus)</div>
       <div class="layer-tabs">
         <button class="layer-tab active" data-layer="composite">Composite de promesse</button>
         <button class="layer-tab" data-layer="multispectral">Multispectral</button>
@@ -223,6 +210,24 @@
       <div id="tomo_targets"></div>
     </div>
 
+    <div id="view-3d" class="view">
+      <div class="tomo-controls">
+        <span class="hint">Cube géologique construit depuis la derni&egrave;re
+        tomographie orbitale — lancez d'abord un 🛰️ Scan orbital.</span>
+        <label>&Eacute;tirement vertical
+          <input id="v3d_vscale" type="range" min="5" max="30" value="12">
+        </label>
+        <button id="btn_v3d_reset" class="tool-btn">Vue initiale</button>
+      </div>
+      <div class="canvas-wrap v3d-wrap">
+        <canvas id="v3d_canvas"></canvas>
+        <div id="v3d_tooltip" class="v3d-tooltip hidden"></div>
+      </div>
+      <p class="hint">Rotation : glisser la souris — zoom : molette — survolez une
+      cible pour sa signature d&eacute;taill&eacute;e. Formes : bo&icirc;te = métal /
+      structure manufacturée, sph&egrave;re = cavité/vide, cylindre = nappe.</p>
+    </div>
+
     <div id="view-vip" class="view">
       <div class="vip-controls">
         <label>Date AVANT
@@ -258,13 +263,43 @@
   </section>
 </main>
 
+<section id="map_section">
+  <div class="map-toolbar">
+    <button id="btn_tool_axis" class="tool-btn" title="Tracer un axe de prospection (2 clics)">📏 Axe</button>
+    <button id="btn_tool_area" class="tool-btn" title="Mesurer une surface (3+ clics)">◻ Surface</button>
+    <button id="btn_tool_clear" class="tool-btn" title="Effacer les mesures">✕</button>
+    <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
+      <option value="none">Couleurs naturelles</option>
+      <option value="ndvi">NDVI (végétation)</option>
+      <option value="iron_oxide">Oxydes de fer</option>
+      <option value="hydrothermal">Altération hydrothermale</option>
+      <option value="false_ir">Faux coloré IR</option>
+    </select>
+  </div>
+  <div id="map-holder">
+    <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
+    <div id="cursor_coords" class="cursor-coords">&mdash;</div>
+  </div>
+  <div id="measure_info" class="hint hidden"></div>
+  <p class="hint map-hint">Coordonnées GPS live sous le curseur et au clic — cliquez
+  pour placer la zone d'étude : recentrage immédiat, vidage du cache et recalcul
+  automatique (Sentinel, thermique, WMM, élévation). Outils Axe/Surface et filtres
+  spectraux au-dessus de la carte.</p>
+  <div id="real_values" class="real-panel hidden">
+    <h3>Valeurs mesurées</h3>
+    <div id="real_values_body"></div>
+  </div>
+</section>
+
 <footer>
-  GeoDetect v1.6 — carte satellite plein écran, modes de prospection ciblée,
-  tomographie orbitale, VIP avant/après (InSAR + AI Geo-Advisor), données
-  réelles sans clé API, exports KML/GPX/CSV et rapport imprimable.
+  GeoDetect v1.7 — connexion réelle Copernicus/Sentinel Hub (.env ou panneau
+  🔑), carte satellite pleine largeur en bas de page, visualisation 3D du sous-sol,
+  tomographie orbitale + modes de ciblage physique, VIP avant/après
+  (InSAR + AI Geo-Advisor), exports KML/GPX/CSV et rapport imprimable.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

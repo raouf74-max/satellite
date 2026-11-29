@@ -128,6 +128,8 @@ function bindActions() {
   bindSpectralFilter();
   bindTomography();
   bindVip();
+  bindSentinel();
+  bind3D();
   initLeaflet();
 }
 
@@ -594,8 +596,8 @@ function showTab(name) {
   document.querySelectorAll(".view").forEach((v) =>
     v.classList.remove("active"));
   $("view-" + name).classList.add("active");
-  if (name === "map" && mapState.ready) {
-    setTimeout(() => mapState.map.invalidateSize(), 60);
+  if (name === "3d") {
+    setTimeout(() => draw3D(), 60);
   }
 }
 
@@ -609,6 +611,7 @@ function redrawAll() {
   drawSatellite();
   drawTopo();
   drawTomography();
+  draw3D();
   if (state.detections) renderTable();
 }
 
@@ -977,6 +980,23 @@ async function acquireSatellite() {
       ? "Gravimétrie = anomalie de Bouguer réelle (élévation Copernicus DEM) ; " +
         "thermique et magnétisme enrichis de mesures réelles (ERA5, WMM-2025)."
       : "Couches simulées (données réelles indisponibles pour cette zone).";
+    const badge = $("sentinel_badge");
+    if (sat.sentinel && sat.sentinel.source) {
+      badge.classList.remove("hidden");
+      badge.textContent = "🛰️ Source : " + sat.sentinel.source +
+        " — NDVI " + sat.sentinel.ndvi_mean + ", oxydes de fer " +
+        sat.sentinel.iron_oxide_index_mean + ", altération " +
+        sat.sentinel.alteration_index_mean;
+      $("sat_hint").textContent =
+        "Multispectral : " + sat.sentinel.source + " (vrais indices NDVI, " +
+        "oxydes de fer, altération) ; autres couches : simulation + " +
+        "mesures réelles (ERA5, WMM-2025).";
+    } else {
+      badge.classList.add("hidden");
+      if (sat.sentinel && sat.sentinel.error) {
+        $("sat_hint").textContent += " Sentinel réel : " + sat.sentinel.error;
+      }
+    }
     updateStudyCircle();
     refreshMapOverlays();
     updateExportLinks();
@@ -1015,6 +1035,7 @@ function updateExportLinks() {
   if (state.survey) q.push("survey_id=" + state.survey.id);
   if (state.tomo && state.tomo.mode === "orbital") q.push("orb_id=" + state.tomo.id);
   else if (state.tomo) q.push("tomo_id=" + state.tomo.id);
+  if (state.vip && state.vip.id) q.push("vip_id=" + state.vip.id);
   const qs = q.length ? "?" + q.join("&") : "";
   const base = `/api/satellite/${sat.id}/export`;
   $("btn_kml").href = base + "?format=kml" + (qs ? "&" + qs.slice(1) : "");
@@ -1626,6 +1647,257 @@ function renderVipAdvisor(diag) {
   }, 12);
   $("vip_reco").innerHTML = (diag.recommendations || [])
     .map((r) => `<li>${r}</li>`).join("");
+}
+
+/* ------------------------------------------------------------------ */
+/* Configuration connexion reelle Copernicus / Sentinel Hub            */
+/* ------------------------------------------------------------------ */
+
+function updateSentinelStatus(st) {
+  const el = $("sent_status");
+  if (!el) return;
+  if (st && st.configured) {
+    el.innerHTML = "\u{1F7E2} Connect\u00e9 \u2014 " + st.data_source +
+      (st.client_id_hint ? " (ID " + st.client_id_hint + ")" : "");
+  } else {
+    el.textContent = "\u26AA Non configur\u00e9 \u2014 indices simul\u00e9s. " +
+      "Saisissez Client ID / Client Secret (compte gratuit Copernicus Data Space) " +
+      "ou renseignez le fichier .env.";
+  }
+}
+
+function bindSentinel() {
+  $("btn_sent_save").addEventListener("click", async () => {
+    const clientId = $("sent_client_id").value.trim();
+    const clientSecret = $("sent_client_secret").value.trim();
+    if (!clientId || !clientSecret) {
+      $("sent_status").textContent = "\u274C Client ID et Client Secret requis";
+      return;
+    }
+    try {
+      setStatus("Connexion Copernicus\u2026", true);
+      const out = await api("/api/sentinel/config", {
+        method: "POST",
+        body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      });
+      $("sent_client_secret").value = "";
+      updateSentinelStatus({ configured: true, data_source: out.source });
+      setStatus("Sentinel Hub connect\u00e9 \u2014 les prochaines acquisitions " +
+        "utilisateuront Sentinel-2 r\u00e9el");
+    } catch (err) {
+      $("sent_status").textContent = "\u274C " + err.message;
+      setStatus("Erreur : " + err.message);
+    }
+  });
+  api("/api/sentinel/status").then(updateSentinelStatus).catch(() => {});
+}
+
+/* ------------------------------------------------------------------ */
+/* Visualisation 3D du sous-sol (Three.js : rotation, zoom, survol)    */
+/* ------------------------------------------------------------------ */
+
+const v3d = { ready: false, renderer: null, scene: null, camera: null,
+              group: null, targets: [], yaw: 0.7, pitch: 0.55, dist: 1.7,
+              vscale: 12, dragging: false, lastX: 0, lastY: 0, raycaster: null };
+
+const V3D_LAYERS = [
+  { depth: [0.00, 0.33], color: 0x8a6b3d, name: "Couche superficielle" },
+  { depth: [0.33, 0.66], color: 0x6b5a4a, name: "Couche interm\u00e9diaire" },
+  { depth: [0.66, 1.00], color: 0x4a5568, name: "Substratum rocheux" },
+];
+
+function bind3D() {
+  const canvas = $("v3d_canvas");
+  canvas.addEventListener("mousedown", (e) => {
+    v3d.dragging = true; v3d.lastX = e.clientX; v3d.lastY = e.clientY;
+  });
+  window.addEventListener("mouseup", () => { v3d.dragging = false; });
+  canvas.addEventListener("mousemove", (e) => {
+    if (v3d.dragging) {
+      v3d.yaw += (e.clientX - v3d.lastX) * 0.01;
+      v3d.pitch = Math.max(0.05, Math.min(1.45,
+        v3d.pitch + (e.clientY - v3d.lastY) * 0.01));
+      v3d.lastX = e.clientX; v3d.lastY = e.clientY;
+      render3D();
+    } else {
+      hover3D(e);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => $("v3d_tooltip").classList.add("hidden"));
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    v3d.dist = Math.max(0.6, Math.min(4, v3d.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+    render3D();
+  }, { passive: false });
+  $("v3d_vscale").addEventListener("input", (e) => {
+    v3d.vscale = parseInt(e.target.value, 10);
+    build3DScene();
+    render3D();
+  });
+  $("btn_v3d_reset").addEventListener("click", () => {
+    v3d.yaw = 0.7; v3d.pitch = 0.55; v3d.dist = 1.7;
+    render3D();
+  });
+  window.addEventListener("resize", () => {
+    if (v3d.ready && $("view-3d").classList.contains("active")) {
+      resize3D(); render3D();
+    }
+  });
+}
+
+function init3D() {
+  if (v3d.ready) return true;
+  if (typeof THREE === "undefined") {
+    drawEmpty($("v3d_canvas"),
+      "Three.js non charg\u00e9 (connexion Internet requise pour la 3D)");
+    return false;
+  }
+  const canvas = $("v3d_canvas");
+  v3d.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  v3d.renderer.setClearColor(0x05070b);
+  v3d.scene = new THREE.Scene();
+  v3d.camera = new THREE.PerspectiveCamera(50, 2, 0.01, 100);
+  v3d.scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+  dir.position.set(1, 2, 1.5);
+  v3d.scene.add(dir);
+  v3d.raycaster = new THREE.Raycaster();
+  v3d.ready = true;
+  resize3D();
+  return true;
+}
+
+function resize3D() {
+  const canvas = $("v3d_canvas");
+  const W = canvas.clientWidth || 600, H = canvas.clientHeight || 420;
+  v3d.renderer.setPixelRatio(window.devicePixelRatio || 1);
+  v3d.renderer.setSize(W, H, false);
+  v3d.camera.aspect = W / H;
+  v3d.camera.updateProjectionMatrix();
+}
+
+function disposeGroup() {
+  if (!v3d.group) return;
+  v3d.group.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) o.material.dispose();
+  });
+  v3d.scene.remove(v3d.group);
+  v3d.group = null;
+}
+
+function build3DScene() {
+  if (!init3D()) return;
+  disposeGroup();
+  const group = new THREE.Group();
+  v3d.group = group;
+  v3d.targets = [];
+  const tomo = state.tomo;
+  const length = tomo && tomo.length_m ? tomo.length_m : 40;
+  const maxDepth = tomo && tomo.max_depth_m ? tomo.max_depth_m : 10;
+  const width = length * 0.5;
+  const zSpan = Math.max(0.3, Math.min(0.8, width / length));
+  const height = (v3d.vscale / 12) * 0.6;
+  const yToScene = (d) => -(d / maxDepth) * height;
+  const xToScene = (x) => (x / length - 0.5) * 1.0;
+
+  for (const layer of V3D_LAYERS) {
+    const yTop = yToScene(layer.depth[0] * maxDepth);
+    const yBot = yToScene(layer.depth[1] * maxDepth);
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.0, Math.abs(yTop - yBot), zSpan),
+      new THREE.MeshStandardMaterial({ color: layer.color, transparent: true,
+                                       opacity: 0.22, depthWrite: false }));
+    mesh.position.set(0, (yTop + yBot) / 2, 0);
+    group.add(mesh);
+  }
+
+  const surf = new THREE.Mesh(
+    new THREE.BoxGeometry(1.02, 0.015, zSpan + 0.02),
+    new THREE.MeshStandardMaterial({ color: 0x4d7c0f, transparent: true,
+                                     opacity: 0.55 }));
+  surf.position.y = 0.008;
+  group.add(surf);
+
+  const frame = new THREE.LineSegments(
+    new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(1.02, height + 0.03, zSpan + 0.02)),
+    new THREE.LineBasicMaterial({ color: 0x38bdf8 }));
+  frame.position.y = -height / 2;
+  group.add(frame);
+
+  if (tomo && tomo.targets) {
+    for (const t of tomo.targets) {
+      const color = parseInt((t.color || "#ef4444").slice(1), 16);
+      let mesh;
+      const size = Math.max(0.03, Math.min(0.2, t.size_m / length));
+      if (t.nature === "cavite") {
+        mesh = new THREE.Mesh(new THREE.SphereGeometry(size * 1.2, 18, 14),
+          new THREE.MeshStandardMaterial({ color, transparent: true,
+                                           opacity: 0.75 }));
+      } else if (t.nature === "nappe_eau") {
+        mesh = new THREE.Mesh(new THREE.CylinderGeometry(size, size,
+          0.9 * zSpan, 20),
+          new THREE.MeshStandardMaterial({ color, transparent: true,
+                                           opacity: 0.5 }));
+        mesh.rotation.z = Math.PI / 2;
+      } else {
+        const h = Math.max(0.025, size * 0.6);
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(size * 1.6, h, size * 1.1),
+          new THREE.MeshStandardMaterial({ color, transparent: true,
+                                           opacity: 0.85 }));
+      }
+      mesh.position.set(xToScene(t.x_m), yToScene(t.depth_m), 0);
+      mesh.userData = { target: t };
+      group.add(mesh);
+      v3d.targets.push(mesh);
+    }
+  }
+  v3d.scene.add(group);
+}
+
+function render3D() {
+  if (!v3d.ready) return;
+  const r = v3d.dist, theta = v3d.yaw, phi = v3d.pitch;
+  v3d.camera.position.set(r * Math.cos(phi) * Math.sin(theta),
+                          r * Math.sin(phi),
+                          r * Math.cos(phi) * Math.cos(theta));
+  v3d.camera.lookAt(0, -0.35, 0);
+  v3d.renderer.render(v3d.scene, v3d.camera);
+}
+
+function hover3D(e) {
+  if (!v3d.ready || !v3d.targets.length) return;
+  const rect = $("v3d_canvas").getBoundingClientRect();
+  const mouse = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  v3d.raycaster.setFromCamera(mouse, v3d.camera);
+  const hits = v3d.raycaster.intersectObjects(v3d.targets);
+  const tip = $("v3d_tooltip");
+  if (hits.length) {
+    const t = hits[0].object.userData.target;
+    tip.innerHTML = "<b>" + t.nature_label + "</b><br>Profondeur " + t.depth_m +
+      " m \u2014 taille " + t.size_m + " m \u2014 volume " + t.volume_m3 +
+      " m\u00b3<br>Confiance " + t.confidence_pct + "%" +
+      (t.geometrie_pct != null
+        ? "<br>G\u00e9om\u00e9trie r\u00e9guli\u00e8re " + t.geometrie_pct + "%"
+        : "");
+    tip.style.left = (e.clientX - rect.left + 14) + "px";
+    tip.style.top = (e.clientY - rect.top + 10) + "px";
+    tip.classList.remove("hidden");
+  } else {
+    tip.classList.add("hidden");
+  }
+}
+
+function draw3D() {
+  const canvas = $("v3d_canvas");
+  if (!canvas) return;
+  if (!init3D()) return;
+  resize3D();
+  build3DScene();
+  render3D();
 }
 
 init();

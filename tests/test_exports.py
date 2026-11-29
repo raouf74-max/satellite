@@ -110,5 +110,66 @@ class TestRapport(unittest.TestCase):
         self.assertIn("<!DOCTYPE html>", html)
 
 
+def _sample_vip():
+    return {
+        "mode": "vip_change",
+        "date_before": "2023-01-01",
+        "date_after": "2024-06-01",
+        "days_elapsed": 517,
+        "radius_km": 10.0,
+        "zones": [{
+            "type": "excavation_recente",
+            "type_label": "Excavation r\u00e9cente",
+            "color": "#ef4444",
+            "latitude": 36.7405,
+            "longitude": 10.1757,
+            "radius_m": 300.3,
+            "area_m2": 283309.1,
+            "displacement_mm": -108.6,
+            "coherence": 0.623,
+            "confidence_pct": 92.6,
+            "description": "subsidence concentree de 108.6 mm",
+        }],
+        "diagnostic": {
+            "advisor": "AI Geo-Advisor (moteur embarque base de regles)",
+            "risk_level": "eleve",
+            "text": "Diagnostic de test.",
+            "recommendations": ["Reco 1", "Reco 2", "Reco 3"],
+        },
+    }
+
+
+class TestExportsVip(unittest.TestCase):
+    def test_collect_entities_avec_vip(self):
+        points, _ = exports.collect_entities(vip=_sample_vip())
+        vip_pts = [p for p in points if "VIP InSAR" in p["name"]]
+        self.assertEqual(len(vip_pts), 1)
+        self.assertAlmostEqual(vip_pts[0]["lat"], 36.7405)
+        self.assertIn("-108.6", vip_pts[0]["description"])
+
+    def test_kml_contient_les_zones_vip(self):
+        kml = exports.build_kml(vip=_sample_vip())
+        self.assertIn("VIP InSAR", kml)
+        ET.fromstring(kml)
+
+    def test_gpx_contient_les_zones_vip(self):
+        gpx = exports.build_gpx(vip=_sample_vip())
+        self.assertIn("VIP InSAR", gpx)
+        ET.fromstring(gpx)
+
+    def test_csv_lignes_zone_vip(self):
+        csv_text = exports.build_csv(vip=_sample_vip())
+        self.assertIn("zone_vip", csv_text)
+        self.assertIn("Excavation", csv_text)
+
+    def test_rapport_section_vip(self):
+        html = exports.build_report_html(vip=_sample_vip())
+        for fragment in ("Mode VIP", "InSAR", "AI Geo-Advisor", "eleve", "Reco 1"):
+            self.assertIn(fragment, html)
+        html_vide = exports.build_report_html(None, None, None, None)
+        self.assertIn("Comparaison non realisee", html_vide)
+
+
+
 if __name__ == "__main__":
     unittest.main()

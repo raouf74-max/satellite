@@ -47,6 +47,7 @@ from detection import run_detection
 from satellite import simulate_satellite, GRID_N
 from fusion import fuse as fuse_data
 from connectors import connectors_status
+import connectors as connectors_mod
 import realdata
 import geo as geoconv
 import orbital as orbital_mod
@@ -274,6 +275,16 @@ def create_satellite(body):
             sat["real"] = {"status": "indisponible",
                            "details": {"erreur": f"{type(exc).__name__}: {exc}"}}
             sat["real_parts"] = {}
+    sent = None
+    if use_real and connectors_mod.sentinel_configured():
+        try:
+            sent = connectors_mod.fetch_sentinel2_indices(lat, lon, radius_km)
+            sat["layers"]["multispectral"]["sentinel"] = sent
+            sat["layers"]["multispectral"]["source_label"] = sent["source"]
+        except Exception as exc:
+            sent = {"configured": True, "active": False,
+                    "error": f"{type(exc).__name__}: {exc}"}
+    sat["sentinel"] = sent
     elapsed = round(time.time() - t0, 3)
     sid = uuid.uuid4().hex[:12]
     sat["id"] = sid
@@ -298,13 +309,15 @@ def satellite_payload(sat, include_data=True):
         "n": sat["n"],
         "real": sat.get("real"),
         "real_parts": sat.get("real_parts"),
+        "sentinel": sat.get("sentinel"),
         "layers": {},
     }
     for key, layer in sat["layers"].items():
         entry = {k: layer[k] for k in
                  ("key", "label", "unit", "description", "sensor_hint", "bbox", "stats")}
         for extra in ("real_data", "real_method", "real_mean_c",
-                      "real_amplitude_c", "real_source", "real_field"):
+                      "real_amplitude_c", "real_source", "real_field",
+                      "sentinel", "source_label"):
             if extra in layer:
                 entry[extra] = layer[extra]
         if "sub_layers" in layer:
@@ -322,7 +335,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.6"
+    server_version = "GeoDetect/1.7"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -330,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -374,6 +388,8 @@ class Handler(BaseHTTPRequestHandler):
                         "soil": s["model"]["soil_label"]}
                        for s in SURVEYS.values()]
             self._send(200, {"surveys": lst})
+        elif path == "/api/sentinel/status":
+            self._send(200, connectors_mod.sentinel_status())
         elif path == "/api/satellite/connectors":
             self._send(200, {"connectors": connectors_status()})
         elif path == "/api/real/all":
@@ -461,20 +477,23 @@ class Handler(BaseHTTPRequestHandler):
                         if query.get("tomo_id") else None
                     orb = ORBITAL.get(query.get("orb_id", "")) \
                         if query.get("orb_id") else None
+                    vip = VIP.get(query.get("vip_id", "")) \
+                        if query.get("vip_id") else None
                     fusion = sat.get("fusion")
                 try:
                     if fmt == "kml":
                         body = exports.build_kml(sat, survey, fusion, tomo, orbital=orb,
-                                                 title=f"GeoDetect {sid}")
+                                                 title=f"GeoDetect {sid}", vip=vip)
                         ctype = "application/vnd.google-earth.kml+xml"
                         fname = f"geodetect_{sid}.kml"
                     elif fmt == "gpx":
                         body = exports.build_gpx(sat, survey, fusion, tomo, orbital=orb,
-                                                 title=f"GeoDetect {sid}")
+                                                 title=f"GeoDetect {sid}", vip=vip)
                         ctype = "application/gpx+xml"
                         fname = f"geodetect_{sid}.gpx"
                     else:
-                        body = exports.build_csv(sat, survey, fusion, tomo, orbital=orb)
+                        body = exports.build_csv(sat, survey, fusion, tomo, orbital=orb,
+                                                 vip=vip)
                         ctype = "text/csv; charset=utf-8"
                         fname = f"geodetect_{sid}.csv"
                 except Exception as exc:
@@ -500,8 +519,11 @@ class Handler(BaseHTTPRequestHandler):
                     orb = ORBITAL.get(query.get("orb_id", "")) \
                         if query.get("orb_id") else None
                     fusion = sat.get("fusion")
+                with LOCK:
+                    vip = VIP.get(query.get("vip_id", "")) \
+                        if query.get("vip_id") else None
                 html = exports.build_report_html(sat, survey, fusion, tomo,
-                                                 orbital=orb)
+                                                 orbital=orb, vip=vip)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 payload = html.encode("utf-8")
@@ -565,6 +587,21 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_body()
             survey = create_survey(body)
             self._send(200, survey_payload(survey, include_data=True))
+        elif path == "/api/sentinel/config":
+            body = self._read_body()
+            client_id = str(body.get("client_id", "")).strip()
+            client_secret = str(body.get("client_secret", "")).strip()
+            if not client_id or not client_secret:
+                self._send(400, {"error": "client_id et client_secret requis"})
+                return
+            path_env = connectors_mod.save_sentinel_credentials(
+                client_id, client_secret)
+            self._send(200, {
+                "status": "ok",
+                "configured": True,
+                "env_file": os.path.basename(path_env),
+                "source": connectors_mod.sentinel_status()["data_source"],
+            })
         elif path == "/api/satellite":
             body = self._read_body()
             sat = create_satellite(body)
@@ -742,11 +779,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
 
 def main(host="127.0.0.1", port=8000):
+    loaded = connectors_mod.load_env()
+    if loaded:
+        print("Variables .env chargees : " + ", ".join(loaded))
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"GeoDetect actif sur http://{host}:{port}")
     return server

@@ -22,7 +22,9 @@ Aucune dependance externe : urllib standard.
 """
 
 import json
+import math
 import os
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -230,3 +232,245 @@ def connectors_status():
 
 def get_connector(name):
     return CONNECTORS.get(name)
+
+
+# --------------------------------------------------------------------------
+# Connexion reelle Copernicus Data Space (CDSE) / Sentinel Hub
+#   token  : identity.dataspace.copernicus.eu (OpenID Connect)
+#   proces : sh.dataspace.copernicus.eu/api/v1/process (Sentinel-2 L2A)
+# Identifiants : SENTINEL_CLIENT_ID / SENTINEL_CLIENT_SECRET (env ou .env)
+# --------------------------------------------------------------------------
+
+CDSE_TOKEN_URL = ("https://identity.dataspace.copernicus.eu/auth/realms/"
+                  "CDSE/protocol/openid-connect/token")
+CDSE_PROCESS_URL = "https://sh.dataspace.copernicus.eu/api/v1/process"
+
+SENTINEL2_EVALSCRIPT = """
+    // VERSION=3
+    function setup() {
+      return {input: ["B02", "B03", "B04", "B08", "B11", "B12"],
+              output: {bands: 3, sampleType: "FLOAT32"}};
+    }
+    function evaluatePixel(s) {
+      let ndvi = (s.B08 - s.B04) / (s.B08 + s.B04 + 1e-9);
+      // proxy oxydes de fer : rouge / SWIR1 (B04/B11)
+      let iron = s.B04 / (s.B11 + 1e-9);
+      // proxy alteration hydrothermale : SWIR1 / SWIR2 (B11/B12)
+      let alter = s.B11 / (s.B12 + 1e-9);
+      return [ndvi, iron, alter];
+    }
+"""
+
+_TOKEN_CACHE = {"token": None, "expires": 0.0}
+
+
+def _project_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def load_env(path=None):
+    """Charge un fichier .env (cle=valeur) sans ecraser l'environnement.
+
+    Renvoie la liste des cles effectivement chargees.
+    """
+    path = path or os.path.join(_project_root(), ".env")
+    loaded = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return loaded
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
+
+
+def sentinel_credentials():
+    """Identifiants CDSE (SENTINEL_CLIENT_ID/SECRET, fallback SENTINEL_HUB_*)."""
+    client_id = (os.environ.get("SENTINEL_CLIENT_ID")
+                 or os.environ.get("SENTINEL_HUB_CLIENT_ID"))
+    client_secret = (os.environ.get("SENTINEL_CLIENT_SECRET")
+                     or os.environ.get("SENTINEL_HUB_CLIENT_SECRET"))
+    return client_id, client_secret
+
+
+def sentinel_configured():
+    client_id, client_secret = sentinel_credentials()
+    return bool(client_id and client_secret)
+
+
+def save_sentinel_credentials(client_id, client_secret, path=None):
+    """Enregistre les identifiants dans le .env du projet et l'environment."""
+    path = path or os.path.join(_project_root(), ".env")
+    entries = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                entries[key.strip()] = value.strip()
+    except OSError:
+        pass
+    entries["SENTINEL_CLIENT_ID"] = client_id
+    entries["SENTINEL_CLIENT_SECRET"] = client_secret
+    entries.pop("SENTINEL_HUB_CLIENT_ID", None)
+    entries.pop("SENTINEL_HUB_CLIENT_SECRET", None)
+    body = "".join(f"{k}={v}\n" for k, v in sorted(entries.items()))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.environ["SENTINEL_CLIENT_ID"] = client_id
+    os.environ["SENTINEL_CLIENT_SECRET"] = client_secret
+    sentinel_reset_token()
+    return path
+
+
+def sentinel_reset_token():
+    _TOKEN_CACHE["token"] = None
+    _TOKEN_CACHE["expires"] = 0.0
+
+
+def sentinel_token(fetcher=None, now=None):
+    """Token OpenID Connect CDSE (cache jusqu'a 30 s de son expiration)."""
+    client_id, client_secret = sentinel_credentials()
+    if not (client_id and client_secret):
+        raise RuntimeError(
+            "Copernicus/Sentinel Hub non configure — definir "
+            "SENTINEL_CLIENT_ID et SENTINEL_CLIENT_SECRET (env ou .env)")
+    if now is None:
+        now = time.time()
+    if _TOKEN_CACHE["token"] and now < _TOKEN_CACHE["expires"] - 30:
+        return _TOKEN_CACHE["token"]
+    if fetcher is None:
+        fetcher = _request_cdse_token
+    token, expires_in = fetcher(client_id, client_secret)
+    _TOKEN_CACHE["token"] = token
+    _TOKEN_CACHE["expires"] = now + float(expires_in or 600)
+    return token
+
+
+def _request_cdse_token(client_id, client_secret):
+    data = urllib.parse.urlencode({
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }).encode()
+    req = urllib.request.Request(CDSE_TOKEN_URL, data=data, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read())
+    return payload["access_token"], payload.get("expires_in", 600)
+
+
+def sentinel2_process_payload(lat, lon, radius_km=10.0, time_range=None,
+                              width=64):
+    """Requete Process API Sentinel-2 L2A (NDVI, oxydes de fer, alteration)."""
+    lat = float(lat)
+    lon = float(lon)
+    d_lat = float(radius_km) / 111.32
+    d_lon = float(radius_km) / (111.32 * max(0.05, math.cos(lat * math.pi / 180)))
+    bbox = [lon - d_lon, lat - d_lat, lon + d_lon, lat + d_lat]
+    time_range = time_range or ("2024-01-01T00:00:00Z", "2024-12-31T23:59:59Z")
+    return {
+        "input": {
+            "bounds": {
+                "bbox": bbox,
+                "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/4326"},
+            },
+            "data": [{
+                "type": "sentinel-2-l2a",
+                "dataFilter": {
+                    "timeRange": {"from": time_range[0], "to": time_range[1]},
+                    "maxCloudCoverage": 20.0,
+                },
+            }],
+        },
+        "output": {"width": width, "height": width, "responses": [
+            {"identifier": "default", "format": {"type": "application/json"}}]},
+        "evalscript": SENTINEL2_EVALSCRIPT,
+    }
+
+
+def _normalize_sentinel2(raw, bbox, time_range):
+    """Normalise la reponse Process API JSON en indices moyens du site."""
+    samples = raw
+    if isinstance(raw, dict):
+        samples = (raw.get("data") or raw.get("output")
+                   or raw.get("default") or [])
+    ndvi_vals, iron_vals, alter_vals = [], [], []
+    if isinstance(samples, list):
+        for s in samples:
+            if isinstance(s, (list, tuple)) and len(s) >= 3:
+                ndvi_vals.append(float(s[0]))
+                iron_vals.append(float(s[1]))
+                alter_vals.append(float(s[2]))
+            elif isinstance(s, dict):
+                for key, bucket in (("ndvi", ndvi_vals), ("iron", iron_vals),
+                                    ("alteration", alter_vals), ("alter", alter_vals)):
+                    if key in s:
+                        bucket.append(float(s[key]))
+    n = len(ndvi_vals)
+    if not n:
+        raise ValueError("reponse Sentinel-2 vide ou non reconnue")
+    return {
+        "source": "Donn\u00e9es R\u00e9elles Sentinel-2 (Copernicus Data Space)",
+        "ndvi_mean": round(sum(ndvi_vals) / n, 4),
+        "iron_oxide_index_mean": round(sum(iron_vals) / n, 4),
+        "alteration_index_mean": round(sum(alter_vals) / n, 4),
+        "n_pixels": n,
+        "bbox": [round(v, 6) for v in bbox],
+        "time_range": list(time_range),
+    }
+
+
+def fetch_sentinel2_indices(lat, lon, radius_km=10.0, time_range=None,
+                            token_fetcher=None, process_fetcher=None,
+                            width=64):
+    """Vrais indices Sentinel-2 du site via la Process API CDSE.
+
+    token_fetcher / process_fetcher injectables pour les tests hors ligne.
+    """
+    token = sentinel_token(fetcher=token_fetcher)
+    payload = sentinel2_process_payload(lat, lon, radius_km, time_range, width)
+    headers = {"Authorization": "Bearer " + token,
+               "Content-Type": "application/json",
+               "Accept": "application/json"}
+    if process_fetcher is None:
+        raw = _http_post_json(CDSE_PROCESS_URL, payload, headers)
+    else:
+        raw = process_fetcher(CDSE_PROCESS_URL, payload, headers)
+    return _normalize_sentinel2(raw, payload["input"]["bounds"]["bbox"],
+                                time_range or ("2024-01-01T00:00:00Z",
+                                               "2024-12-31T23:59:59Z"))
+
+
+def _http_post_json(url, payload, headers=None, timeout=60):
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers=headers or {},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read()
+    try:
+        return json.loads(body)
+    except ValueError:
+        return {"data": body}
+
+
+def sentinel_status():
+    client_id, _ = sentinel_credentials()
+    return {
+        "configured": sentinel_configured(),
+        "client_id_hint": (client_id[:4] + "\u2026") if client_id else None,
+        "token_url": CDSE_TOKEN_URL,
+        "process_url": CDSE_PROCESS_URL,
+        "env_keys": ["SENTINEL_CLIENT_ID", "SENTINEL_CLIENT_SECRET"],
+        "data_source": "Donn\u00e9es R\u00e9elles Sentinel-2 (Copernicus Data Space)",
+    }

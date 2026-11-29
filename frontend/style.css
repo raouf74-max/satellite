@@ -376,10 +376,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 canvas { display: block; width: 100%; height: 520px; }
 
 /* ---- v1.6 : carte satellite plein format (onglet central) ---- */
+#map_section {
+  padding: 4px 24px 24px;
+  width: 100%;
+}
+
+#map_section .map-toolbar { margin-bottom: 8px; }
+
 #map-holder {
   position: relative;
-  height: 58vh;
-  min-height: 420px;
+  height: 62vh;
+  min-height: 500px;
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
@@ -404,6 +411,65 @@ canvas { display: block; width: 100%; height: 520px; }
 }
 
 .leaflet-container { background: #0a0f18; }
+
+/* ---- v1.7 : connexion reelle Copernicus / Sentinel Hub ---- */
+.sentinel-panel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: rgba(14, 165, 233, 0.05);
+}
+
+.sentinel-panel h3 {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--accent);
+  line-height: 1.35;
+}
+
+.sentinel-panel input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--panel, #101828);
+  border: 1px solid #2a3954;
+  color: #cdd9ea;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.sentinel-badge {
+  display: inline-block;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid #22c55e;
+  color: #22c55e;
+  border-radius: 14px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+/* ---- v1.7 : visualisation 3D du sous-sol ---- */
+.v3d-wrap { position: relative; }
+
+.v3d-wrap canvas { height: 560px; cursor: grab; }
+.v3d-wrap canvas:active { cursor: grabbing; }
+
+.v3d-tooltip {
+  position: absolute;
+  z-index: 500;
+  background: rgba(5, 7, 11, 0.92);
+  border: 1px solid #2a3954;
+  border-radius: 6px;
+  color: #d7e2f0;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  pointer-events: none;
+  max-width: 260px;
+}
 
 /* ---- v1.6 : Mode VIP - Orbital Intelligence ---- */
 .vip-controls {

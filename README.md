@@ -191,6 +191,50 @@ rapport imprimable).
   (connecteurs déjà prévus côté backend).
   API : `POST /api/vip/compare`, `GET /api/vip/{id}`.
 
+### Connexion réelle Copernicus / Sentinel Hub (v1.7)
+- **Chargeur `.env` intégré** : au démarrage, `server.py` lit automatiquement
+  un fichier `.env` à la racine du projet (s'il existe) contenant
+  `SENTINEL_CLIENT_ID` et `SENTINEL_CLIENT_SECRET`, puis les variables
+  d'environnement système (le `.env` ne surcharge pas l'environnement déjà
+  défini). Le `.env` est **ignoré par git** (`.gitignore`).
+- **Panneau « 🔑 Configuration API Satellite »** dans la barre latérale :
+  saisir ou modifier le Client ID / Client Secret depuis le navigateur
+  (POST `/api/sentinel/config`), écrit dans `.env` sans dupliquer les clés ;
+  état visible via `GET /api/sentinel/status`. Identifiants gratuits sur
+  [dataspace.copernicus.eu](https://dataspace.copernicus.eu/) (Créer un
+  compte > Settings > OAuth clients).
+- **Sentinel-2 L2A réel** via l'API officielle Copernicus Data Space :
+  jeton OAuth2 `identity.dataspace.copernicus.eu` puis requête
+  Process API `sh.dataspace.copernicus.eu/api/v1/process` (bandes
+  B02, B03, B04, B08, B11, B12) → **vrais indices NDVI, oxydes de fer
+  et altération minérale** calculés au niveau du pixel.
+- **Badge « 🛰️ Source : Données Réelles Sentinel »** affiché dès que la
+  connexion est active, avec les moyennes NDVI / oxydes / altération.
+- **Dégradation gracieuse** : identifiants invalides ou réseau indisponible
+  → erreur capturée et affichée, les couches simulées restent utilisables.
+  Aucune dépendance ajoutée : `urllib` de la bibliothèque standard.
+
+### Carte satellite pleine largeur en bas de page (v1.7)
+- La carte Leaflet interactive quitte le panneau d'analyse et devient une
+  **section dédiée tout en bas de la page, pleine largeur** (hauteur
+  62 % d'écran, minimum 500 px) : la partie haute reste épurée pour les
+  panneaux d'analyse, graphiques et résultats.
+- **Coordonnées GPS en direct** sous le curseur et au clic, sélecteur de
+  couches **replié en icône compacte**, boutons d'axe / surface / filtres
+  spectraux regroupés dans la barre au-dessus de la carte.
+
+### Visualisation 3D du sous-sol (v1.7)
+- **Onglet « 🧊 Visualisation 3D du Sous-Sol »** (Three.js) : cube
+  géologique du terrain scanné (latitude, longitude, profondeur en mètres)
+  avec **surface topographique** verte, **couches géologiques
+  semi-transparentes** et cadre volumétrique.
+- **Cibles modélisées en 3D** à leur position et profondeur exactes :
+  boîte/coffre pour les métaux et structures maçonnées, sphère pour les
+  cavités, cylindre horizontal pour les aquifères.
+- **Rotation libre à la souris, zoom molette, étirement vertical réglable**
+  et **info-bulle au survol** (nature, profondeur, dimensions, volume,
+  confiance %, géométrie). Après un scan orbital, cliquer l'onglet 3D.
+
 ### Interface
 - **Tableau de bord** : radargramme interactif, carte magnétique en plan,
   vue satellite multi-couches (composite + 4 couches + sous-couches spectrales),
@@ -271,8 +315,8 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | POST | `/api/satellite` | couches satellite `{lat, lon, radius_km, seed?, use_real?}` |
 | GET  | `/api/satellite/{id}` | données des 4 couches |
 | POST | `/api/satellite/{id}/fusion` | fusion `{survey_id, top_zones?}` → score global, zones, détections géolocalisées |
-| GET  | `/api/satellite/{id}/export` | export `?format=kml\|gpx\|csv&survey_id&tomo_id&orb_id` (Google Earth, GPS, SIG) |
-| GET  | `/api/satellite/{id}/report.html` | rapport d'analyse imprimable (PDF via impression) |
+| GET  | `/api/satellite/{id}/export` | export `?format=kml\|gpx\|csv&survey_id&tomo_id&orb_id&vip_id` (Google Earth, GPS, SIG) |
+| GET  | `/api/satellite/{id}/report.html` | rapport d'analyse imprimable (PDF via impression, `?vip_id` inclus) |
 | GET/POST | `/api/geo/convert` | conversion décimal / DMS / UTM (`{"text": "31N 621663 4064456"}`) |
 | GET  | `/api/profile` | profil d'élévation réel `?lat1&lon1&lat2&lon2&n` (Copernicus DEM) |
 | POST | `/api/tomography` | tomographie sous-sol `{lat, lon, length_m, max_depth_m, soil, freq_mhz, axis?}` |
@@ -281,6 +325,8 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/orbital/{id}` | tomographie orbitale enregistrée (sans grille) |
 | POST | `/api/vip/compare` | VIP avant/après `{lat, lon, date_before, date_after, radius_km, seed?}` → déformation InSAR, zones, diagnostic |
 | GET  | `/api/vip/{id}` | analyse VIP enregistrée (sans grille) |
+| GET  | `/api/sentinel/status` | état de la connexion Copernicus / Sentinel Hub |
+| POST | `/api/sentinel/config` | enregistre Client ID / Secret (`.env`) et active Sentinel-2 réel |
 
 ## Tests
 
@@ -308,8 +354,8 @@ python3 -m unittest discover -s tests -v
 │   ├── realdata.py     données réelles ouvertes (Open-Meteo, NASA POWER,
 │   │                   Bouguer réel, profil topographique)
 │   ├── wmm.py          modèle WMM-2025 local (coefficients NOAA officiels)
-│   └── connectors.py   connecteurs API réelles (Sentinel Hub, Earthdata,
-│                       Swarm, GRACE/GOCE)
+│   └── connectors.py   connecteurs API réelles (Sentinel Hub CDSE réel,
+│                       Earthdata, Swarm, GRACE/GOCE, chargeur .env)
 ├── frontend/
 │   ├── index.html      tableau de bord (GPS, carte, convertisseur, onglets)
 │   ├── app.js          logique UI + rendu canvas (carte, profil, tomographie)
@@ -322,5 +368,6 @@ python3 -m unittest discover -s tests -v
     ├── test_tomography.py
     ├── test_orbital.py
     ├── test_exports.py
-    └── test_vip.py
+    ├── test_vip.py
+    └── test_sentinel.py
 ```
