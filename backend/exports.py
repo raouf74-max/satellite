@@ -115,17 +115,25 @@ def collect_entities(sat=None, survey=None, fusion=None, tomo=None,
             g = t.get("geo")
             if not g:
                 continue
+            m = t.get("measured", {})
+            depth_txt = (f"{t['depth_m']} m" if t.get("depth_m") is not None
+                         else "n/d (analyse de surface)")
+            if "z_score_max" in m:
+                desc = (f"Z-score max {m.get('z_score_max')} (canal "
+                        f"{m.get('canal_label')}), confiance "
+                        f"{t['confidence_pct']}%, geometrie reguliere "
+                        f"{t['geometrie_pct']}% (forme {t['forme']}), "
+                        f"concordance canaux "
+                        f"{round(100 * m.get('concordance_canaux', 0))}%")
+            else:
+                desc = (f"Profondeur {depth_txt}, volume estime "
+                        f"{t.get('volume_m3')} m3, confiance "
+                        f"{t['confidence_pct']}%, geometrie reguliere "
+                        f"{t['geometrie_pct']}% (forme {t['forme']})")
             points.append({
                 "name": f"Cible satellite : {t['nature_label']} #{i}",
                 "lat": g["lat"], "lon": g["lon"],
-                "description": (
-                    f"Profondeur {t['depth_m']} m, volume estime "
-                    f"{t['volume_m3']} m3, confiance {t['confidence_pct']}%, "
-                    f"geometrie reguliere {t['geometrie_pct']}% "
-                    f"(forme {t['forme']}), SAR {t['measured']['sar_db']} dB, "
-                    f"dT jour-nuit {t['measured']['delta_t_jour_nuit_k']} K, "
-                    f"dipole {t['measured']['anomalie_mag_nt']} nT, "
-                    f"polarimetrie EM {t['measured']['polarimetrie_em_pct']}%"),
+                "description": desc,
             })
         for i, t in enumerate(orbital.get("targets", []), 1):
             tac = t.get("tactical") or {}
@@ -235,16 +243,26 @@ def build_csv(sat=None, survey=None, fusion=None, tomo=None, orbital=None,
         for t in orbital.get("targets", []):
             g = t.get("geo") or {}
             m = t.get("measured", {})
+            if "z_score_max" in m:
+                detail = (f"taille {t.get('size_m')} m, axe x={t.get('x_m')} m, "
+                          f"y={t.get('y_m')} m, forme {t.get('forme', '?')}, "
+                          f"geometrie {m.get('geometrie_pct')}%, canal "
+                          f"{m.get('canal_label')}, Z-score max "
+                          f"{m.get('z_score_max')} (seuil {orbital.get('z_threshold', 2.8)}), "
+                          f"concordance "
+                          f"{round(100 * m.get('concordance_canaux', 0))}%")
+            else:
+                detail = (f"taille {t.get('size_m')} m, axe x={t.get('x_m')} m, "
+                          f"forme {t.get('forme', '?')}, geometrie "
+                          f"{m.get('geometrie_pct')}%, SAR {m.get('sar_db')} dB, "
+                          f"dT jour-nuit {m.get('delta_t_jour_nuit_k')} K, "
+                          f"densite {m.get('contraste_densite')} g/cm3, "
+                          f"dipole {m.get('anomalie_mag_nt')} nT, "
+                          f"polarimetrie EM {m.get('polarimetrie_em_pct')}%")
             writer.writerow(["cible_orbitale", t["nature_label"],
                              g.get("lat", ""), g.get("lon", ""),
-                             t["depth_m"], t["volume_m3"], t["confidence_pct"],
-                             f"taille {t['size_m']} m, axe x={t['x_m']} m, "
-                             f"forme {t.get('forme', '?')}, geometrie "
-                             f"{m.get('geometrie_pct')}%, SAR {m.get('sar_db')} dB, "
-                             f"dT jour-nuit {m.get('delta_t_jour_nuit_k')} K, "
-                             f"densite {m.get('contraste_densite')} g/cm3, "
-                             f"dipole {m.get('anomalie_mag_nt')} nT, "
-                             f"polarimetrie EM {m.get('polarimetrie_em_pct')}%"])
+                             t.get("depth_m", ""), t.get("volume_m3", ""),
+                             t["confidence_pct"], detail])
     if vip:
         for z in vip.get("zones", []):
             writer.writerow(["zone_vip", z["type_label"], z["latitude"],
@@ -367,35 +385,58 @@ reflecteur planaire + conductivite elevee + deficit de densite.</p>"""
 
     orbital_html = "<h2>6. Tomographie orbitale (satellite)</h2>" \
         "<p>Non realisee.</p>"
-    if orbital:
+    if orbital and orbital.get("blocked"):
+        orbital_html = f"""
+<h2>6. Tomographie orbitale (satellite)</h2>
+<p><b>{_esc(orbital.get('message', 'Prospection bloquee'))}</b></p>
+<ul>{''.join(f'<li>{_esc(r)}</li>' for r in orbital.get('reasons', []))}</ul>"""
+    elif orbital:
         pen = orbital["penetration"]
-        rows = [[t["nature_label"], t["x_m"], t["depth_m"], t["size_m"],
-                 t["volume_m3"], f"{t['geometrie_pct']}% ({t['forme']})",
-                 f"{t['measured']['sar_db']} dB",
-                 f"{t['measured']['delta_t_jour_nuit_k']} K",
-                 f"{t['measured']['anomalie_mag_nt']} nT",
-                 f"{t['measured']['polarimetrie_em_pct']}%",
-                 f"{t['confidence_pct']}%"] for t in orbital["targets"]]
+
+        def _v(v):
+            return "n/d" if v is None else v
+
+        rows = []
+        for t in orbital["targets"]:
+            m = t.get("measured", {})
+            if "z_score_max" in m:
+                sig_txt = (f"Z max {m.get('z_score_max')} "
+                           f"({m.get('canal_label')})")
+            else:
+                sig_txt = (f"SAR {m.get('sar_db', 'n/d')} dB, "
+                           f"dT {m.get('delta_t_jour_nuit_k', 'n/d')} K")
+            rows.append([t["nature_label"], t.get("x_m"),
+                         _v(t.get("depth_m")), t.get("size_m"),
+                         _v(t.get("volume_m3")),
+                         f"{t['geometrie_pct']}% ({t['forme']})",
+                         sig_txt,
+                         f"{round(100 * m.get('concordance_canaux', 0))}%",
+                         f"{t['confidence_pct']}%"])
         mode_html = ""
         if orbital.get("prospection_mode_label"):
             mode_html = (f"Mode de ciblage : <b>"
                          f"{orbital['prospection_mode_label']}</b>. ")
+        channels_txt = ""
+        if orbital.get("channels_note"):
+            channels_txt = " " + _esc(orbital["channels_note"]) + "."
         orbital_html = f"""
 <h2>6. Tomographie orbitale (satellite, sans GPR au sol)</h2>
 <p>Axe : {orbital['axis']['source']} &mdash; longueur {orbital['axis']['length_m']} m,
 azimuth {orbital['axis']['azimuth_deg']}&deg;. Terrain : {orbital['terrain_label']}
-(attenuation SAR {orbital['terrain_props']['atten_sar_db_m']} dB/m, inertie
-{orbital['terrain_props']['inertia']} J/m2/K/s). Bande SAR : {orbital['band_label']}.
-{mode_html}Penetration orbitale : SAR {pen['sar_m']} m, thermique
-{pen['thermal_m']} m, gravimagnetique {pen['gravmag_m']} m.</p>
-{_table(["Nature", "X sur axe (m)", "Profondeur (m)", "Taille (m)",
-         "Volume (m3)", "Geometrie", "SAR", "dT jour-nuit", "Dipole mag.",
-         "Polarimetrie EM", "Confiance"], rows)}
-<p class="note">Capteurs : {orbital['sensors']['sar']} ;
-{orbital['sensors']['thermal']} ;
-{orbital['sensors']['gravmag']}. Champ magnetique local (WMM) :
+(attenuation SAR {orbital['terrain_props']['atten_sar_db_m']} dB/m). Bande SAR :
+{orbital['band_label']}. {mode_html}Penetration orbitale metadata : SAR
+{pen['sar_m']} m, thermique {pen['thermal_m']} m, gravimagnetique
+{pen['gravmag_m']} m. Moteur : {_esc(orbital.get('engine', ''))}.
+Constat : <b>{_esc(orbital.get('conclusion', ''))}</b>.{channels_txt}</p>
+{_table(["Nature", "X axe (m)", "Y transverse (m)", "Profondeur (m)",
+         "Taille (m)", "Volume (m3)", "Geometrie", "Signature",
+         "Concordance", "Confiance"], rows)}
+<p class="note">Capteurs : {orbital['sensors']['relief']} ;
+{orbital['sensors']['spectral']}. Champ magnetique local (WMM) :
 {orbital['geomag']['total_intensity_nt']} nT, inclinaison
-{orbital['geomag']['inclination_deg']}&deg;.</p>"""
+{orbital['geomag']['inclination_deg']}&deg;. Seuil statistique : Z &gt;
+{orbital.get('z_threshold', 2.8)} et confiance &ge; 75 % requis pour toute
+anomalie declaree.</p>"""
 
     vip_html = "<h2>7. Mode VIP &mdash; InSAR avant/apr&egrave;s</h2>" \
         "<p>Comparaison non realisee.</p>"

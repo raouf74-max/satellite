@@ -249,15 +249,17 @@ SENTINEL2_EVALSCRIPT = """
     // VERSION=3
     function setup() {
       return {input: ["B02", "B03", "B04", "B08", "B11", "B12"],
-              output: {bands: 3, sampleType: "FLOAT32"}};
+              output: {bands: 4, sampleType: "FLOAT32"}};
     }
     function evaluatePixel(s) {
       let ndvi = (s.B08 - s.B04) / (s.B08 + s.B04 + 1e-9);
+      // indice d'eau (eau libre / humidite de surface) : vert / NIR
+      let ndwi = (s.B03 - s.B08) / (s.B03 + s.B08 + 1e-9);
       // proxy oxydes de fer : rouge / SWIR1 (B04/B11)
       let iron = s.B04 / (s.B11 + 1e-9);
       // proxy alteration hydrothermale : SWIR1 / SWIR2 (B11/B12)
       let alter = s.B11 / (s.B12 + 1e-9);
-      return [ndvi, iron, alter];
+      return [ndvi, ndwi, iron, alter];
     }
 """
 
@@ -399,35 +401,46 @@ def sentinel2_process_payload(lat, lon, radius_km=10.0, time_range=None,
     }
 
 
-def _normalize_sentinel2(raw, bbox, time_range):
-    """Normalise la reponse Process API JSON en indices moyens du site."""
+def _normalize_sentinel2(raw, bbox, time_range, width=None):
+    """Normalise la reponse Process API JSON en indices moyens ET valeurs
+    par pixel (tableaux plats row-major, necessaires au Z-score v2.0)."""
     samples = raw
     if isinstance(raw, dict):
         samples = (raw.get("data") or raw.get("output")
                    or raw.get("default") or [])
-    ndvi_vals, iron_vals, alter_vals = [], [], []
+    ndvi_vals, ndwi_vals, iron_vals, alter_vals = [], [], [], []
     if isinstance(samples, list):
         for s in samples:
             if isinstance(s, (list, tuple)) and len(s) >= 3:
                 ndvi_vals.append(float(s[0]))
-                iron_vals.append(float(s[1]))
-                alter_vals.append(float(s[2]))
+                # format v2.0 : [ndvi, ndwi, iron, alter] ; format v1.7 :
+                # [ndvi, iron, alter] sans ndwi (valeur neutre 0.0)
+                ndwi_vals.append(float(s[1]) if len(s) >= 4 else 0.0)
+                iron_vals.append(float(s[2]) if len(s) >= 4 else float(s[1]))
+                alter_vals.append(float(s[3]) if len(s) >= 4 else float(s[2]))
             elif isinstance(s, dict):
-                for key, bucket in (("ndvi", ndvi_vals), ("iron", iron_vals),
-                                    ("alteration", alter_vals), ("alter", alter_vals)):
+                for key, bucket in (("ndvi", ndvi_vals), ("ndwi", ndwi_vals),
+                                    ("iron", iron_vals),
+                                    ("alteration", alter_vals),
+                                    ("alter", alter_vals)):
                     if key in s:
                         bucket.append(float(s[key]))
     n = len(ndvi_vals)
     if not n:
         raise ValueError("reponse Sentinel-2 vide ou non reconnue")
+    grid_w = width if (width and n == width * width) else None
     return {
         "source": "Donn\u00e9es R\u00e9elles Sentinel-2 (Copernicus Data Space)",
         "ndvi_mean": round(sum(ndvi_vals) / n, 4),
+        "ndwi_mean": round(sum(ndwi_vals) / n, 4),
         "iron_oxide_index_mean": round(sum(iron_vals) / n, 4),
         "alteration_index_mean": round(sum(alter_vals) / n, 4),
         "n_pixels": n,
         "bbox": [round(v, 6) for v in bbox],
         "time_range": list(time_range),
+        "arrays": {"ndvi": ndvi_vals, "ndwi": ndwi_vals,
+                   "iron": iron_vals, "alter": alter_vals},
+        "width": grid_w,
     }
 
 
@@ -449,7 +462,8 @@ def fetch_sentinel2_indices(lat, lon, radius_km=10.0, time_range=None,
         raw = process_fetcher(CDSE_PROCESS_URL, payload, headers)
     return _normalize_sentinel2(raw, payload["input"]["bounds"]["bbox"],
                                 time_range or ("2024-01-01T00:00:00Z",
-                                               "2024-12-31T23:59:59Z"))
+                                               "2024-12-31T23:59:59Z"),
+                                width=width)
 
 
 def _http_post_json(url, payload, headers=None, timeout=60):

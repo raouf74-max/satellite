@@ -385,8 +385,8 @@ canvas { display: block; width: 100%; height: 520px; }
 
 #map-holder {
   position: relative;
-  height: 62vh;
-  min-height: 500px;
+  height: 75vh;
+  min-height: 700px;
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
@@ -394,6 +394,26 @@ canvas { display: block; width: 100%; height: 520px; }
 }
 
 #map-holder #leaflet_map { height: 100%; width: 100%; }
+
+.map-fullscreen-btn {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1200;
+  background: rgba(5, 7, 11, 0.85);
+  color: #d7e2f0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.map-fullscreen-btn:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
 
 .cursor-coords {
   position: absolute;

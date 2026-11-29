@@ -120,6 +120,8 @@ class TestProcessPayload(unittest.TestCase):
         self.assertIn("B08", p["evalscript"])
         self.assertIn("B11", p["evalscript"])
         self.assertIn("B12", p["evalscript"])
+        self.assertIn("B03", p["evalscript"])
+        self.assertIn("ndwi", p["evalscript"])
         self.assertEqual(p["input"]["bounds"]["properties"]["crs"],
                          "http://www.opengis.net/def/crs/EPSG/0/4326")
 
@@ -145,7 +147,8 @@ class TestFetchIndices(unittest.TestCase):
         def process_fetcher(url, payload, headers):
             seen["url"] = url
             seen["auth"] = headers.get("Authorization")
-            return {"data": [[0.82, 1.20, 0.50], [0.62, 0.80, 0.30]]}
+            return {"data": [[0.82, 0.10, 1.20, 0.50],
+                             [0.62, 0.12, 0.80, 0.30]]}
 
         out = C.fetch_sentinel2_indices(36.72, 10.2, 10.0,
                                         token_fetcher=token_fetcher,
@@ -154,16 +157,43 @@ class TestFetchIndices(unittest.TestCase):
         self.assertEqual(seen["auth"], "Bearer tok")
         self.assertIn("Donn", out["source"])
         self.assertAlmostEqual(out["ndvi_mean"], 0.72, places=3)
+        self.assertAlmostEqual(out["ndwi_mean"], 0.11, places=3)
         self.assertAlmostEqual(out["iron_oxide_index_mean"], 1.0, places=3)
         self.assertAlmostEqual(out["alteration_index_mean"], 0.4, places=3)
         self.assertEqual(out["n_pixels"], 2)
+        self.assertEqual(len(out["arrays"]["ndvi"]), 2)
+        self.assertEqual(len(out["arrays"]["ndwi"]), 2)
+        self.assertEqual(out["arrays"]["iron"][0], 1.20)
 
     def test_format_dict_par_pixel(self):
-        raw = {"data": [{"ndvi": 0.5, "iron": 1.1, "alteration": 0.4},
-                        {"ndvi": 0.7, "iron": 0.9, "alter": 0.6}]}
+        raw = {"data": [{"ndvi": 0.5, "ndwi": 0.05, "iron": 1.1,
+                         "alteration": 0.4},
+                        {"ndvi": 0.7, "ndwi": 0.07, "iron": 0.9,
+                         "alter": 0.6}]}
         out = C._normalize_sentinel2(raw, [0, 0, 0, 0], ("a", "b"))
         self.assertAlmostEqual(out["ndvi_mean"], 0.6, places=3)
         self.assertAlmostEqual(out["alteration_index_mean"], 0.5, places=3)
+        self.assertAlmostEqual(out["ndwi_mean"], 0.06, places=3)
+
+    def test_grille_carree_reconnue(self):
+        n = 16
+        raw = {"data": [[0.5, 0.05, 1.0, 0.4]] * n}
+        out = C._normalize_sentinel2(raw, [0, 0, 0, 0], ("a", "b"), width=4)
+        self.assertEqual(out["width"], 4)
+        self.assertEqual(len(out["arrays"]["iron"]), 16)
+
+    def test_grille_non_carree_width_null(self):
+        raw = {"data": [[0.5, 0.05, 1.0, 0.4]] * 10}
+        out = C._normalize_sentinel2(raw, [0, 0, 0, 0], ("a", "b"), width=4)
+        self.assertIsNone(out["width"])
+
+    def test_format_legacy_3_bandes(self):
+        raw = {"data": [[0.82, 1.20, 0.50]]}
+        out = C._normalize_sentinel2(raw, [0, 0, 0, 0], ("a", "b"))
+        self.assertAlmostEqual(out["ndvi_mean"], 0.82, places=3)
+        self.assertAlmostEqual(out["iron_oxide_index_mean"], 1.2, places=3)
+        self.assertAlmostEqual(out["alteration_index_mean"], 0.5, places=3)
+        self.assertEqual(out["ndwi_mean"], 0.0)
 
     def test_reponse_vide_refusee(self):
         with self.assertRaises(ValueError):

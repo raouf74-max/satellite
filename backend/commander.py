@@ -33,7 +33,8 @@ import realdata
 M_PER_DEG_LAT = 111320.0
 WAYPOINT_SPACING_M = 5.0
 
-ALERT_NATURES = ("cavite", "metal_ferreux", "metal_non_ferreux")
+ALERT_NATURES = ("cavite", "metal_ferreux", "metal_non_ferreux",
+                 "signature_metallique")
 
 MORPHOLOGIES = {
     "rectangulaire": u"R\u00e9guli\u00e8re \u2014 rectangulaire, angles droits (objet manufactur\u00e9 probable)",
@@ -76,6 +77,26 @@ INTERVENTIONS = {
         u"Aquif\u00e8re d\u00e9tect\u00e9 : pi\u00e9zom\u00e8tre de contr\u00f4le recommand\u00e9,"
         u" pas d'intervention d'excavation.",
         u"Analyser la qualit\u00e9 (conductivit\u00e9, nitrates) avant tout usage.",
+    ],
+    "signature_metallique": [
+        u"Signature m\u00e9tallique statistique (Z-score) : confirmer au sol par"
+        u" induction puls\u00e9e et conductivim\u00e8tre EMI sur la grille tactique.",
+        u"Comparer les bandes spectrales B04/B11/B12 voisines pour exclure"
+        u" une simple concentration d'oxydes naturels.",
+        u"Si confirm\u00e9 : discrimination ferreux / non-ferreux avant fouille."
+        u" (aimant de levage, test de conductivit\u00e9).",
+    ],
+    "anomalie_minerale": [
+        u"Anomalie spectrale min\u00e9rale : v\u00e9rifier la lithologie locale avant"
+        u" d'y voir un objet enfoui (alt\u00e9ration naturelle possible).",
+        u"Croiser avec le relief r\u00e9siduel et le NDWI pour \u00e9carter un"
+        u" artefact d'humidit\u00e9 ou de v\u00e9g\u00e9tation.",
+    ],
+    "vegetation_anormale": [
+        u"Crop mark d\u00e9tect\u00e9 depuis l'orbite : inspection terrain p\u00f4le"
+        u" v\u00e9g\u00e9tation (photos g\u00e9or\u00e9f\u00e9renc\u00e9es, quadrillage 1 m).",
+        u"Un stress v\u00e9g\u00e9tal circulaire ou rectangulaire peut r\u00e9v\u00e9ler un"
+        u" vide ou une structure enfouie \u2014 microgravim\u00e9trie conseill\u00e9e.",
     ],
 }
 

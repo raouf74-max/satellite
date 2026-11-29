@@ -11,8 +11,11 @@ jour/nuit, gravimagnétique — 1–100 m, sans équipement au sol),
 topographique réel, filtres spectraux et exports terrain (KML / GPX / CSV /
 rapport imprimable).
 
-> ⚠️ Les données sont **synthétiques** (simulation physique). La plateforme illustre
-> la chaîne complète : acquisition → traitement → détection → fusion → rapport.
+> ⚠️ **v2.0 — moteur de détection honnête** : le moteur orbital n'invente plus
+> aucune cible (fin des données aléatoires) et n'analyse que de vraies valeurs
+> mesurées (Z-score). Les autres modules de démonstration (couches
+> satellitaires v1.2, simulation GPR locale) restent physiquement simulés et
+> clairement identifiés comme tels.
 > Des connecteurs prêts à l'emploi vers les API réelles sont fournis
 > (`backend/connectors.py`) : Sentinel Hub / Copernicus, NASA Earthdata / Landsat,
 > ESA Swarm, GRACE-FO / GOCE (ICGEM). Tant que les variables d'environnement ne
@@ -307,6 +310,36 @@ rapport imprimable).
 - **🧊 Vue 3D** : étiquettes flottantes sur chaque cible (nature + profondeur),
   projetées en temps réel pendant la rotation.
 - Bouton PDF renommé « 📄 Exporter Rapport PDF (avec Images) ».
+
+### Moteur de détection scientifique honnête (v2.0)
+- **Zéro cible aléatoire** : le générateur de cibles fictives basé sur le
+  `seed` est supprimé du moteur orbital. Le paramètre reste accepté pour
+  compatibilité mais est strictement ignoré.
+- **Masque eau / mer obligatoire** : élévation réelle moyenne ≤ 0 m
+  (Copernicus DEM) ou NDWI Sentinel-2 moyen > 0.15 ⇒ prospection bloquée
+  avec le message « Zone aquatique / Mer détectée : prospection souterraine
+  impossible ».
+- **Détection réelle par anomalie statistique (Z-score)** : analyse des
+  vraies valeurs mesurées autour du point (relief résiduel après retrait du
+  plan moyen, et NDVI / NDWI / oxydes de fer / altération Sentinel-2 par
+  pixel si clés CDSE actives). Une anomalie n'est déclarée que si un pixel
+  présente |Z| > 2.8 **et** confiance ≥ 75 % (bonus de concordance
+  multi-canaux). Terrain homogène ⇒ « 0 anomalie détectée — Terrain
+  naturel homogène ».
+- **Carte de synthèse honnête** : la « coupe » devient une carte des
+  anomalies Z-score vue de dessus (x = distance sur l'axe, y = distance
+  perpendiculaire) ; la profondeur n'est **pas** estimée (non déterminable
+  par statistique de surface) et le volume est laissé indéterminé.
+- **Carte grande taille** : hauteur `75vh` (min. 700 px), bouton
+  « ⛶ Plein écran » directement sur la carte, `invalidateSize()` après
+  chaque changement d'onglet/taille.
+- **Rapport PDF** : constat explicite (anomalies détaillées ou terrain
+  homogène), avertissement « SCAN BLOQUÉ » pour les zones aquatiques,
+  colonne Z-score max.
+- **Sentinel-2 v2.0** : l'evalscript CDSE renvoie désormais 4 indices par
+  pixel (NDVI, **NDWI**, oxydes de fer, altération) avec tableaux par pixel
+  pour le calcul statistique ; sans clés ou en cas d'erreur, l'analyse
+  continue sur le relief réel uniquement et le dit explicitement.
 
 ## Démarrage
 

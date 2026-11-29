@@ -341,7 +341,7 @@ def satellite_payload(sat, include_data=True):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GeoDetect/1.8"
+    server_version = "GeoDetect/2.0"
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -742,6 +742,10 @@ class Handler(BaseHTTPRequestHandler):
             if not orb:
                 self._send(404, {"error": "tomographie orbitale inconnue "
                                           "(lancez d'abord un scan orbital)"})
+                return
+            if orb.get("blocked"):
+                self._send(400, {"error": orb.get(
+                    "message", "scan bloqué (zone aquatique)")})
                 return
             factor = body.get("factor", 4)
             hs_grid = None

@@ -288,7 +288,6 @@
     <input id="map_search" type="text" class="map-search"
            placeholder="Ville ou coordonnées (Paris, 36.72, 10.17…)">
     <button id="btn_search" class="tool-btn" title="Rechercher un lieu ou des coordonnées">🔍</button>
-    <button id="btn_fullscreen" class="tool-btn" title="Plein écran">⛶ Plein écran</button>
     <select id="spectral_filter" title="Filtre spectral (fausses couleurs)">
       <option value="none">Couleurs naturelles</option>
       <option value="ndvi">NDVI (végétation)</option>
@@ -299,6 +298,7 @@
   </div>
   <div id="map-holder">
     <div id="leaflet_map" title="Cliquez pour placer la zone d'étude"></div>
+    <button id="btn_fullscreen" class="map-fullscreen-btn" title="Plein écran">⛶ Plein écran</button>
     <div id="cursor_coords" class="cursor-coords">&mdash;</div>
   </div>
   <div id="measure_info" class="hint hidden"></div>
@@ -313,10 +313,12 @@
 </section>
 
 <footer>
-  GeoDetect v1.9 — carte fluide (zoom/pan animés, plein écran, recherche),
-  vue 3D avec étiquettes flottantes, connexion réelle Copernicus/Sentinel Hub,
-  tomographie orbitale + modes de ciblage, VIP avant/après (InSAR),
-  AI Super-Resolution 4x, grille tactique, rapport PDF avec images.
+  GeoDetect v2.0 — moteur de détection scientifique honnête (Z-score sur
+  données réelles mesurées, masque mer/eau, zéro cible aléatoire), carte
+  satellite grande taille fluide plein écran, vue 3D, connexion réelle
+  Copernicus/Sentinel Hub, tomographie orbitale + modes de ciblage,
+  VIP avant/après (InSAR), AI Super-Resolution 4x, grille tactique,
+  rapport PDF avec images.
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

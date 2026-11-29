@@ -403,21 +403,25 @@ async function runOrbitalScan() {
       method: "POST", body: JSON.stringify(body),
     });
     state.tomo = orb;
-    $("tomo_hint").textContent =
-      `Mode : ${orb.prospection_mode_label} — terrain ${orb.terrain_label} ` +
-      `(atténuation SAR ${orb.terrain_props.atten_sar_db_m} dB/m) — ` +
-      `${orb.band_label} — pénétration orbitale : SAR ` +
-      `${orb.penetration.sar_m} m, thermique ${orb.penetration.thermal_m} m, ` +
-      `gravimag ${orb.penetration.gravmag_m} m — axe : ${orb.axis.source}`;
+    if (orb.blocked) {
+      $("tomo_hint").textContent = "Scan orbital bloqué — " + orb.message;
+    } else {
+      $("tomo_hint").textContent =
+        `Mode : ${orb.prospection_mode_label} — terrain ${orb.terrain_label} ` +
+        `(atténuation SAR ${orb.terrain_props.atten_sar_db_m} dB/m) — ` +
+        `${orb.band_label} — canaux réels : ${orb.channels_used.join(", ")} — ` +
+        `seuil Z > ${orb.z_threshold} — axe : ${orb.axis.source}`;
+    }
     renderTomoTargets();
     renderTomoAlert();
     drawTacticalGrid();
-    $("btn_superres").disabled = false;
+    $("btn_superres").disabled = !!orb.blocked;
     refreshMapOverlays();
     drawTomography();
     showTab("tomo");
     updateExportLinks();
-    setStatus("Scan orbital : " + orb.targets.length + " cible(s) détectée(s) depuis l'orbite");
+    setStatus(orb.blocked ? "\u26a0 " + orb.message
+      : "Scan orbital : " + orb.conclusion);
   } catch (err) {
     setStatus("Erreur : " + err.message);
   }
@@ -434,8 +438,16 @@ function tomoColor(val) {
 function drawTomography() {
   const canvas = $("tomo_canvas");
   const tomo = state.tomo;
-  if (!tomo || !tomo.section) {
-    drawEmpty(canvas, "Cliquez sur « Scan orbital » pour la coupe tomographique orbitale");
+  if (!tomo) {
+    drawEmpty(canvas, "Cliquez sur « Scan orbital » pour la carte des anomalies Z-score");
+    return;
+  }
+  if (tomo.blocked) {
+    drawEmpty(canvas, "\u26a0 " + tomo.message);
+    return;
+  }
+  if (!tomo.section) {
+    drawEmpty(canvas, tomo.conclusion || "Aucune donnée de section");
     return;
   }
   const grid = tomo.section.composite;
@@ -460,12 +472,16 @@ function drawTomography() {
     }
   }
 
-  // cibles
+  // cibles (x = distance sur l'axe, y = distance perpendiculaire)
+  const xMin = tomo.grid.x_min_m != null ? tomo.grid.x_min_m : -tomo.length_m / 2;
+  const xMax = tomo.grid.x_max_m != null ? tomo.grid.x_max_m : tomo.length_m / 2;
+  const yMin = tomo.grid.y_min_m != null ? tomo.grid.y_min_m : -tomo.grid.cross_width_m / 2;
+  const yMax = tomo.grid.y_max_m != null ? tomo.grid.y_max_m : tomo.grid.cross_width_m / 2;
   ctx.lineWidth = 2;
   ctx.font = "bold 11px system-ui";
   for (const t of tomo.targets) {
-    const px = mL + (t.x_m / tomo.length_m) * pw;
-    const py = 8 + (t.depth_m / tomo.max_depth_m) * ph;
+    const px = mL + ((t.x_m - xMin) / (xMax - xMin)) * pw;
+    const py = 8 + ((t.y_m - yMin) / (yMax - yMin)) * ph;
     ctx.strokeStyle = t.color;
     ctx.beginPath();
     ctx.arc(px, py, 9, 0, Math.PI * 2);
@@ -479,23 +495,28 @@ function drawTomography() {
   ctx.fillStyle = "#7d8ca3"; ctx.font = "11px system-ui";
   for (let k = 0; k <= 4; k++) {
     const x = mL + (k / 4) * pw;
-    ctx.fillText(Math.round((k / 4) * tomo.length_m) + " m", x - 10, H - 8);
+    const xv = xMin + (k / 4) * (xMax - xMin);
+    ctx.fillText(Math.round(xv) + " m", x - 10, H - 8);
     const y = 8 + (k / 4) * ph;
-    ctx.fillText(Math.round((k / 4) * tomo.max_depth_m * 10) / 10 + " m", 6, y + 4);
+    const yv = yMin + (k / 4) * (yMax - yMin);
+    ctx.fillText(Math.round(yv) + " m", 6, y + 4);
   }
   ctx.fillStyle = "#d7e2f0"; ctx.font = "12px system-ui";
-  ctx.fillText("Tomographie orbitale — " + tomo.terrain_label +
-    " — bande " + tomo.band + " — profondeur " + tomo.max_depth_m + " m", mL, H - 8);
+  ctx.fillText("Carte des anomalies Z-score (données réelles) — " +
+    tomo.terrain_label + " — bande " + tomo.band + " — seuil Z > " +
+    (tomo.z_threshold || 2.8), mL, H - 8);
 }
 
 function signatureHtml(t) {
   const s = t.signature || {};
   const parts = [];
   if (s.forme) parts.push("forme " + s.forme);
-  if (s.crop_mark) {
-    parts.push("crop mark " + s.crop_mark.forme
-      + " (NDVI " + s.crop_mark.ndvi_anom_pct + "%, NDWI "
-      + s.crop_mark.ndwi_anom_pct + "%)");
+  if (s.z_score_max != null) {
+    parts.push("Z max " + s.z_score_max + " (seuil " + (s.seuil_z || 2.8) + ")");
+  }
+  if (s.canal) parts.push("canal : " + s.canal);
+  if (s.concordance_canaux != null) {
+    parts.push("concordance " + Math.round(s.concordance_canaux * 100) + "%");
   }
   return parts.length ? parts.join(" · ") : "—";
 }
@@ -505,28 +526,30 @@ function renderTomoTargets() {
   const tomo = state.tomo;
   if (!tomo || !tomo.targets.length) { el.innerHTML = ""; return; }
   el.innerHTML = "<h2 style='font-size:14px;color:var(--accent);margin:8px 0'>"
-    + "Cibles enfouies (" + tomo.targets.length + ")</h2>"
-    + "<table><thead><tr><th>Nature estimée</th><th>X sur axe</th><th>Profondeur</th>"
-    + "<th>Taille</th><th>Volume</th><th>Géométrie régulière</th><th>Confiance</th>"
-    + "<th>SAR</th><th>ΔT jour-nuit</th><th>Dipôle mag.</th>"
-    + "<th>Polarimétrie EM</th><th>Signature détaillée</th><th>Recommandations</th></tr></thead><tbody>"
-    + tomo.targets.map((t) => `
+    + "Anomalies statistiques détectées (" + tomo.targets.length + ")</h2>"
+    + "<table><thead><tr><th>Nature estimée</th><th>X sur axe</th><th>Y transverse</th>"
+    + "<th>Taille</th><th>Z-score max</th><th>Canal réel</th><th>Géométrie régulière</th>"
+    + "<th>Confiance</th><th>Concordance</th>"
+    + "<th>Signature détaillée</th><th>Recommandations</th></tr></thead><tbody>"
+    + tomo.targets.map((t) => {
+  const m = t.measured || {};
+  return `
       <tr>
         <td><span class="badge" style="border-color:${t.color};color:${t.color}">${t.nature_label}</span></td>
         <td>${t.x_m} m</td>
-        <td>${t.depth_m} m</td>
+        <td>${t.y_m} m</td>
         <td>${t.size_m} m</td>
-        <td>${t.volume_m3} m³</td>
+        <td>${m.z_score_max != null ? m.z_score_max : "n/d"}</td>
+        <td>${m.canal_label || "n/d"}</td>
         <td>${t.geometrie_pct}% (${t.forme})</td>
         <td><span class="conf-bar"><span style="width:${t.confidence_pct}%"></span></span>${t.confidence_pct}%</td>
-        <td>${t.measured.sar_db} dB</td>
-        <td>${t.measured.delta_t_jour_nuit_k} K</td>
-        <td>${t.measured.anomalie_mag_nt} nT</td>
-        <td>${t.measured.polarimetrie_em_pct}%</td>
+        <td>${m.concordance_canaux != null
+    ? Math.round(m.concordance_canaux * 100) + "%" : "n/d"}</td>
         <td>${signatureHtml(t)}</td>
         <td class="reco-cell">${(t.recommandations || [])
     .map((r) => "• " + r).join("<br>")}</td>
-      </tr>`).join("")
+      </tr>`;
+    }).join("")
     + "</tbody></table>";
 }
 
@@ -883,8 +906,10 @@ function refreshMapOverlays() {
         radius: 8, color: t.color, weight: 2.5, fillColor: t.color,
         fillOpacity: 0.25,
       }).bindTooltip(
-        `${t.nature_label} — profondeur ${t.depth_m} m, ` +
-        `volume ${t.volume_m3} m³, confiance ${t.confidence_pct}%`
+        `${t.nature_label} — ` +
+        (t.depth_m != null ? `profondeur ${t.depth_m} m, ` : "profondeur n/d, ") +
+        (t.volume_m3 != null ? `volume ${t.volume_m3} m³, ` : "") +
+        `confiance ${t.confidence_pct}%`
       ).addTo(mapState.tomoLayer);
     }
   }
@@ -1900,13 +1925,17 @@ function build3DScene() {
           new THREE.MeshStandardMaterial({ color, transparent: true,
                                            opacity: 0.85 }));
       }
-      mesh.position.set(xToScene(t.x_m), yToScene(t.depth_m), 0);
+      const depth = (t.depth_m == null) ? maxDepth * 0.06 : t.depth_m;
+      const zOff = Math.max(-zSpan / 2, Math.min(zSpan / 2,
+        ((t.y_m || 0) / Math.max(1, length)) * zSpan * 2));
+      mesh.position.set(xToScene(t.x_m), yToScene(depth), zOff);
       mesh.userData = { target: t };
       group.add(mesh);
       v3d.targets.push(mesh);
       const lbl = document.createElement("div");
       lbl.className = "v3d-label";
-      lbl.textContent = t.nature_label + " \u2014 " + t.depth_m + " m";
+      lbl.textContent = t.nature_label
+        + ((t.depth_m == null) ? " \u2014 prof. n/d" : " \u2014 " + t.depth_m + " m");
       $("v3d_labels").appendChild(lbl);
       v3d.labels.push({ el: lbl, mesh });
     }
@@ -1936,9 +1965,11 @@ function hover3D(e) {
   const tip = $("v3d_tooltip");
   if (hits.length) {
     const t = hits[0].object.userData.target;
-    tip.innerHTML = "<b>" + t.nature_label + "</b><br>Profondeur " + t.depth_m +
-      " m \u2014 taille " + t.size_m + " m \u2014 volume " + t.volume_m3 +
-      " m\u00b3<br>Confiance " + t.confidence_pct + "%" +
+    tip.innerHTML = "<b>" + t.nature_label + "</b><br>Profondeur " +
+      (t.depth_m != null ? t.depth_m + " m" : "n/d (analyse de surface)") +
+      " \u2014 taille " + t.size_m + " m" +
+      (t.volume_m3 != null ? " \u2014 volume " + t.volume_m3 + " m\u00b3" : "") +
+      "<br>Confiance " + t.confidence_pct + "%" +
       (t.geometrie_pct != null
         ? "<br>G\u00e9om\u00e9trie r\u00e9guli\u00e8re " + t.geometrie_pct + "%"
         : "");
@@ -2148,10 +2179,10 @@ function signatureChartCanvas() {
   const targets = (state.tomo && state.tomo.targets) || [];
   if (!targets.length) return null;
   const metrics = [
-    ["SAR (dB)", (t) => t.measured.sar_db],
-    ["\u0394T jour-nuit (K)", (t) => t.measured.delta_t_jour_nuit_k],
-    ["Dip\u00f4le mag. (nT)", (t) => t.measured.anomalie_mag_nt],
-    ["Polarim\u00e9trie EM (%)", (t) => t.measured.polarimetrie_em_pct],
+    ["Z-score max", (t) => t.measured.z_score_max || 0],
+    ["G\u00e9om\u00e9trie r\u00e9guli\u00e8re (%)", (t) => t.geometrie_pct || 0],
+    ["Concordance canaux (%)",
+      (t) => Math.round((t.measured.concordance_canaux || 0) * 100)],
   ];
   const c = document.createElement("canvas");
   c.width = 900; c.height = 70 + targets.length * 90;
@@ -2243,7 +2274,21 @@ async function buildPdfReport() {
         + (state.scanwin.best_day
           ? " \u2014 meilleur jour : " + state.scanwin.best_day.date : ""));
     }
+    metaLines.push("Constat : " + (state.tomo.conclusion ||
+      (state.tomo.targets.length ? "anomalies d\u00e9tect\u00e9es"
+        : "0 anomalie d\u00e9tect\u00e9e \u2014 Terrain naturel homog\u00e8ne")));
     metaLines.forEach((l) => { doc.text(l, M, y); y += 13; });
+
+    if (state.tomo.blocked) {
+      y += 8;
+      doc.setFontSize(12); doc.setTextColor(190, 30, 30);
+      doc.text("SCAN BLOQU\u00c9 : " + state.tomo.message, M, y);
+      doc.setTextColor(0); y += 14; doc.setFontSize(9);
+      (state.tomo.reasons || []).forEach((r) => {
+        const wrapped = doc.splitTextToSize("\u2022 " + r, CW);
+        wrapped.forEach((wl) => { doc.text(wl, M, y); y += 11; });
+      });
+    }
 
     const alerts = state.tomo.targets.filter((t) => t.alert);
     if (alerts.length) {
@@ -2254,47 +2299,69 @@ async function buildPdfReport() {
       doc.setTextColor(0); y += 14; doc.setFontSize(9);
       alerts.forEach((t, i) => {
         doc.text((i + 1) + ". " + t.nature_label + " \u2014 "
-          + (t.morphologie || "") + " \u2014 prof. " + t.depth_m
-          + " m \u2014 dim. " + t.size_m + " m \u2014 confiance "
+          + (t.morphologie || "") + " \u2014 prof. "
+          + (t.depth_m != null ? t.depth_m + " m" : "n/d")
+          + " \u2014 dim. " + t.size_m + " m \u2014 confiance "
           + t.confidence_pct + "%", M, y); y += 12;
       });
       doc.setFontSize(10);
     }
 
-    y += 10;
-    doc.setFontSize(12);
-    doc.text("Anomalies d\u00e9tect\u00e9es (" + state.tomo.targets.length + ")", M, y);
-    y += 14;
-    const cols = ["#", "Nature", "Forme", "Prof. (m)", "Dim. (m)",
-                  "Vol. (m3)", "Conf."];
-    const cwid = [22, 150, 80, 50, 50, 55, 58];
-    let x = M;
-    doc.setFontSize(8);
-    cols.forEach((c, i) => { doc.text(c, x, y); x += cwid[i]; });
-    y += 4;
-    doc.setDrawColor(120);
-    doc.line(M, y, M + cwid.reduce((a, b) => a + b, 0), y); y += 11;
-    state.tomo.targets.forEach((t, i) => {
-      x = M;
-      const row = [String(i + 1), t.nature_label.slice(0, 40), t.forme,
-                   String(t.depth_m), String(t.size_m),
-                   String(t.volume_m3), t.confidence_pct + "%"];
-      row.forEach((cell, ci) => { doc.text(cell, x, y); x += cwid[ci]; });
-      y += 12;
-    });
-
-    doc.setFontSize(9);
-    y += 8;
-    doc.text("Recommandations techniques d'intervention :", M, y); y += 13;
-    state.tomo.targets.slice(0, 4).forEach((t) => {
-      doc.text("- " + t.nature_label + " (prof. " + t.depth_m + " m) :", M, y);
-      y += 11;
-      (t.recommandations || []).forEach((r) => {
-        const wrapped = doc.splitTextToSize("  \u2022 " + r, CW);
-        wrapped.forEach((wl) => { doc.text(wl, M, y); y += 11; });
+    if (!state.tomo.targets.length) {
+      y += 10;
+      doc.setFontSize(12);
+      doc.text("Constat : " + (state.tomo.conclusion ||
+        "0 anomalie d\u00e9tect\u00e9e \u2014 Terrain naturel homog\u00e8ne"), M, y);
+      y += 14;
+      doc.setFontSize(9);
+      const note = doc.splitTextToSize(
+        "Analyse statistique Z-score (seuil > " + (state.tomo.z_threshold || 2.8)
+        + ", confiance \u2265 " + (state.tomo.confidence_min || 75)
+        + "%) sur donn\u00e9es r\u00e9elles uniquement \u2014 aucune donn\u00e9e "
+        + "al\u00e9atoire n'est utilis\u00e9e par le moteur de d\u00e9tection.", CW);
+      note.forEach((wl) => { doc.text(wl, M, y); y += 11; });
+    } else {
+      y += 10;
+      doc.setFontSize(12);
+      doc.text("Anomalies d\u00e9tect\u00e9es (" + state.tomo.targets.length + ")", M, y);
+      y += 14;
+      const cols = ["#", "Nature", "Forme", "Prof. (m)", "Dim. (m)",
+                    "Vol. (m3)", "Z max", "Conf."];
+      const cwid = [20, 128, 66, 44, 44, 44, 40, 46];
+      let x = M;
+      doc.setFontSize(8);
+      cols.forEach((c, i) => { doc.text(c, x, y); x += cwid[i]; });
+      y += 4;
+      doc.setDrawColor(120);
+      doc.line(M, y, M + cwid.reduce((a, b) => a + b, 0), y); y += 11;
+      state.tomo.targets.forEach((t, i) => {
+        x = M;
+        const m = t.measured || {};
+        const row = [String(i + 1), t.nature_label.slice(0, 36), t.forme,
+                     t.depth_m != null ? String(t.depth_m) : "n/d",
+                     String(t.size_m),
+                     t.volume_m3 != null ? String(t.volume_m3) : "n/d",
+                     m.z_score_max != null ? String(m.z_score_max) : "n/d",
+                     t.confidence_pct + "%"];
+        row.forEach((cell, ci) => { doc.text(cell, x, y); x += cwid[ci]; });
+        y += 12;
       });
-      y += 3;
-    });
+
+      doc.setFontSize(9);
+      y += 8;
+      doc.text("Recommandations techniques d'intervention :", M, y); y += 13;
+      state.tomo.targets.slice(0, 4).forEach((t) => {
+        doc.text("- " + t.nature_label + " ("
+          + (t.depth_m != null ? "prof. " + t.depth_m + " m" : "prof. n/d")
+          + ") :", M, y);
+        y += 11;
+        (t.recommandations || []).forEach((r) => {
+          const wrapped = doc.splitTextToSize("  \u2022 " + r, CW);
+          wrapped.forEach((wl) => { doc.text(wl, M, y); y += 11; });
+        });
+        y += 3;
+      });
+    }
 
     const addImagePage = (title, dataUrl, capH) => {
       doc.addPage();
