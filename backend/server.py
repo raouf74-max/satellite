@@ -84,6 +84,8 @@ DEFAULT_PARAMS = {
 LOCK = threading.Lock()
 SURVEYS = {}   # id -> survey dict
 SATELLITE = {}  # id -> satellite acquisition dict
+BOUND_HOST = "127.0.0.1"
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 TOMOGRAPHY = {}  # id -> tomographie du sous-sol
 ORBITAL = {}  # id -> tomographie orbitale
 VIP = {}  # id -> analyses avant/apres (InSAR + AI Geo-Advisor)
@@ -612,6 +614,15 @@ class Handler(BaseHTTPRequestHandler):
             survey = create_survey(body)
             self._send(200, survey_payload(survey, include_data=True))
         elif path == "/api/sentinel/config":
+            if BOUND_HOST not in LOOPBACK_HOSTS \
+                    or self.client_address[0] not in LOOPBACK_HOSTS:
+                self._send(403, {
+                    "error": "Configuration Sentinel autorisee uniquement en "
+                             "local. Sur un serveur public, utilisez les "
+                             "variables d'environnement SENTINEL_CLIENT_ID / "
+                             "SENTINEL_CLIENT_SECRET.",
+                })
+                return
             body = self._read_body()
             client_id = str(body.get("client_id", "")).strip()
             client_secret = str(body.get("client_secret", "")).strip()
@@ -846,6 +857,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(host="127.0.0.1", port=8000):
+    global BOUND_HOST
+    BOUND_HOST = host
     loaded = connectors_mod.load_env()
     if loaded:
         print("Variables .env chargees : " + ", ".join(loaded))

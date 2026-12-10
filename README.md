@@ -410,7 +410,7 @@ configuré et les variables manquantes. Les connecteurs ESA Swarm et ICGEM
 | GET  | `/api/commander/scan_window` | fenêtre optimale de scan orbital (indice de pénétrabilité 0-100 %, Open-Meteo réel) |
 | POST | `/api/commander/superres` | AI Super-Resolution 4x d'une coupe orbitale (`{orb_id, factor?}`) |
 | GET  | `/api/sentinel/status` | état de la connexion Copernicus / Sentinel Hub |
-| POST | `/api/sentinel/config` | enregistre Client ID / Secret (`.env`) et active Sentinel-2 réel |
+| POST | `/api/sentinel/config` | enregistre Client ID / Secret (`.env`) et active Sentinel-2 réel — **local uniquement** : refusé (403) si le serveur est lié à une interface publique ; sur un déploiement distant, utilisez les variables d'environnement `SENTINEL_CLIENT_ID` / `SENTINEL_CLIENT_SECRET` |
 
 ## Tests
 
